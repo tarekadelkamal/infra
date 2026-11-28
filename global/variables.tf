@@ -37,6 +37,12 @@ variable "tags" {
   }
 }
 
+variable "state_data_contributor_object_ids" {
+  description = "Extra Entra ID object IDs (users/groups) that need to read/write Terraform state. The identity running this layer is always added."
+  type        = list(string)
+  default     = []
+}
+
 variable "subscription_id" {
   type        = string
   description = "Azure Subscription ID"

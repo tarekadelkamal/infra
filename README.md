@@ -1,149 +1,195 @@
-# Reusable Infrastructure as Code with Terraform on Azure
+# Reusable Infrastructure as Code with Terraform on Azure (ACR + AKS + Argo CD)
 
-This repository demonstrates the principles of **Terraform Reusability** across multiple isolated environments:
-- **Global Remote State Backend**: `global/` (or `modules/global/`)
-- **Development (DEV)**: `environments/dev/`
-- **Staging (STG)**: `environments/stg/`
-- **Production (PROD)**: `environments/prod/`
+This repository holds the **infrastructure** side of a two-repo CI/CD setup:
 
-Each environment deploys the exact same infrastructure components using shared, parameterized child modules.
+| Repo | Responsibility | Pipeline auth |
+| :--- | :--- | :--- |
+| **infra** (this repo) | Provisions ACR + AKS and installs **Argo CD** on AKS (Terraform) | GitHub Actions → Azure via OIDC |
+| **app** | Builds the container image, pushes it to ACR, updates the Kubernetes manifests in Git | GitHub Actions → Azure via OIDC |
+
+Argo CD (running in AKS) watches the Git repo holding the app's Kubernetes manifests and keeps the cluster in sync with it (GitOps).
+
+The repo is split into **layers**, each with its own state file and lifecycle:
+
+| Layer | Folder | Creates | State | Run by |
+| :--- | :--- | :--- | :--- | :--- |
+| 0. Global | `global/` | State storage account + container | local (`global/terraform.tfstate`) | a human, once |
+| 1. Bootstrap | `bootstrap/` | CI/CD identities (GitHub OIDC) + RBAC | `terraform.bootstrap.tfstate` | human the first time, then `.github/workflows/bootstrap.yml` |
+| 2. Environments | `environments/{dev,stg,prod}/` | RG, VNet, ACR, AKS, Argo CD | `terraform.<env>.tfstate` | infra workflow (per-environment identity) |
+
+---
+
+## Delivery Flow
+
+```text
+ app repo push ──► app CI (OIDC) ──► docker build ──► push image to ACR (AcrPush)
+                                  └─► update image tag in manifests repo/folder
+                                                   │
+                                                   ▼
+ infra repo push ─► infra CI (OIDC) ─► terraform apply ─► RG, VNet, ACR, AKS, Argo CD
+                                                   │
+                                Argo CD (in AKS) ◄─┘ watches Git, syncs manifests
+                                                   │
+                                AKS pulls image from ACR (AcrPull, kubelet identity)
+```
 
 ---
 
 ## Architecture Overview
 
 ```text
-reusability terraform/
-├── global/                   # Dedicated Remote State Backend Bootstrap
-│   ├── main.tf               # Provisions RG, Storage Account & Blob Container for tfstate ONLY
-│   ├── variables.tf          # Configurable prefix, region, tags
-│   ├── outputs.tf            # Remote state backend reference details
-│   └── provider.tf           # AzureRM provider configuration
-├── modules/                  # Reusable Child Modules (DRY)
-│   ├── resource-group/       # Azure Resource Group
-│   ├── network/              # VNet, Subnets, and NSG (bundled together)
-│   ├── storage/              # Azure Storage Account & Container (for workload data)
-│   ├── acr/                  # Azure Container Registry
-│   ├── virtual-machine/      # Linux Virtual Machine with NIC & optional PIP
-│   └── aks/                  # Azure Kubernetes Service Cluster & Node Pools
-└── environments/             # Application Environments (using remote state backend)
-    ├── dev/                  # Development Environment (remote state key: terraform.dev.tfstate)
-    ├── stg/                  # Staging Environment (remote state key: terraform.stg.tfstate)
-    └── prod/                 # Production Environment (remote state key: terraform.prod.tfstate)
+infra/
+├── .github/workflows/
+│   └── bootstrap.yml         # Bootstrap layer pipeline (validate on PR, plan + approved apply on main)
+├── global/                   # Remote state backend (RG + Storage + container)
+├── bootstrap/                # CI/CD identities: managed identities + federated credentials + RBAC
+├── modules/                  # Reusable child modules
+│   ├── resource-group/       # Azure Resource Group                         (used)
+│   ├── github-oidc-identity/ # Managed identity + GitHub federated creds + roles (used by bootstrap)
+│   ├── network/              # VNet, subnets, NSG                           (used)
+│   ├── acr/                  # Azure Container Registry                     (used)
+│   ├── aks/                  # AKS cluster & node pools                     (used)
+│   ├── argocd/               # Argo CD Helm install + bootstrap Application (used)
+│   ├── storage/              # Storage account          (kept, not used - disabled in environments)
+│   ├── virtual-machine/      # Linux VM                 (kept, not used - disabled in environments)
+│   ├── key-vault/            # Placeholder              (not used)
+│   └── global/               # Duplicate of global/     (not used)
+└── environments/
+    ├── dev/                  # state key: terraform.dev.tfstate
+    ├── stg/                  # state key: terraform.stg.tfstate
+    └── prod/                 # state key: terraform.prod.tfstate
 ```
 
----
-
-## 1. Global Module: Remote State Only
-
-The **`global`** module is reserved strictly and exclusively for bootstrapping and hosting the **Terraform Remote State Backend**:
-- **Resource Group**: `tfstate-rg`
-- **Storage Account**: `tfstate<suffix>` (TLS 1.2, private blob access, encrypted)
-- **Blob Container**: `tfstate`
-
-> **Note**: `global` contains **no application resources** (no VNets, subnets, NSGs, VMs, ACR, or AKS). Workload storage accounts needed by the environments are provisioned independently per environment via `modules/storage`.
-
-### Environment Backend Connection
-Each environment's `backend.tf` references the resources provisioned by `global`:
-```hcl
-terraform {
-  backend "azurerm" {
-    resource_group_name  = "tfstate-rg"
-    storage_account_name = "<storage_account_name_from_global>"
-    container_name       = "tfstate"
-    key                  = "terraform.<dev|stg|prod>.tfstate"
-
-    use_azuread_auth = true
-    use_cli          = true
-  }
-}
-```
+> **Disabled components**: the Virtual Machine, workload Storage Account, the `vm`/`app` subnets and the SSH NSG rule are **commented out** in every environment (`main.tf`, `variables.tf`, `outputs.tf`, `terraform.tfvars`) because the AKS + Argo CD deployment does not need them. Uncomment them to bring them back.
 
 ---
 
-## 2. Infrastructure Components Deployed in Each Environment
+## Resources Deployed in Each Environment
 
-All 3 environments provision the following infrastructure resources:
-
-1. **Azure Resource Group** (`modules/resource-group`):
-   - Isolated lifecycle boundary per environment (`rg-app-dev`, `rg-app-stg`, `rg-app-prod`).
-2. **Virtual Network & Subnets & NSGs** (`modules/network`):
-   - Virtual Network with non-overlapping address spaces.
-   - Dedicated subnets for `vm`, `app`, and `aks`.
-   - Network Security Group with customizable inbound rules (HTTPS, SSH) associated with subnets.
-3. **Storage Account** (`modules/storage`):
-   - Dedicated application data storage with configurable replication (`LRS` for DEV/STG, `GRS` for PROD) and security settings.
-4. **Azure Container Registry (ACR)** (`modules/acr`):
-   - Scalable SKU (`Basic` for DEV, `Standard` for STG, `Premium` for PROD).
-5. **Virtual Machine** (`modules/virtual-machine`):
-   - Linux VM (Ubuntu Jammy 22.04 LTS), network interface in the `vm` subnet, configurable public/private IP, disk sizing, and credentials.
-6. **Azure Kubernetes Service (AKS)** (`modules/aks`):
-   - Managed Kubernetes cluster inside the `aks` subnet with Azure CNI/Kubenet, RBAC, node pools, and auto-upgrades.
-7. **AKS to ACR Integration**:
-   - Native `AcrPull` role assignment connecting the AKS kubelet identity to the Container Registry.
+1. **Resource Group** (`modules/resource-group`): `rg-app-dev`, `rg-app-stg`, `rg-app-prod`.
+2. **Network** (`modules/network`): VNet + `aks` subnet + NSG (inbound HTTP 80 / HTTPS 443 so the app can be reached through the AKS load balancer).
+3. **Azure Container Registry** (`modules/acr`): `Basic` (dev), `Standard` (stg), `Premium` (prod). Admin user disabled; access is identity-based only.
+4. **AKS** (`modules/aks`): Azure CNI cluster in the `aks` subnet, system node pool (+ user pool in prod), auto-upgrade.
+5. **AcrPull role**: AKS kubelet identity → ACR, so pods can pull images without secrets.
+6. **AcrPush role**: the app repo's identity for this environment (read from the bootstrap state) → ACR. Extra principals can be added with `acr_push_principal_ids`.
+7. **Argo CD** (`modules/argocd`): installed with the official `argo-cd` Helm chart in namespace `argocd`. If `argocd_app_repo_url` is set, an Argo CD `Application` (via the `argocd-apps` chart) is created with automated sync, prune and self-heal.
 
 ---
 
-## 3. Environment Comparison Matrix
+## Environment Comparison Matrix
 
-| Configuration | DEV (`environments/dev`) | STG (`environments/stg`) | PROD (`environments/prod`) |
+| Configuration | DEV | STG | PROD |
 | :--- | :--- | :--- | :--- |
 | **Resource Group** | `rg-app-dev` | `rg-app-stg` | `rg-app-prod` |
 | **VNet CIDR** | `10.10.0.0/16` | `10.20.0.0/16` | `10.30.0.0/16` |
-| **VM Subnet** | `10.10.1.0/24` | `10.20.1.0/24` | `10.30.1.0/24` |
-| **App Subnet** | `10.10.2.0/24` | `10.20.2.0/24` | `10.30.2.0/24` |
 | **AKS Subnet** | `10.10.3.0/24` | `10.20.3.0/24` | `10.30.3.0/24` |
-| **SSH Allowed CIDR** | `0.0.0.0/0` (open for dev) | `0.0.0.0/0` | `10.0.0.0/8` (restricted) |
-| **Storage Account** | `stappdevtf2026` (`LRS`) | `stappstgtf2026` (`LRS`) | `stappprodtf2026` (`GRS`) |
-| **Container Registry**| `Basic` (admin enabled) | `Standard` | `Premium` (zero admin keys) |
-| **Virtual Machine** | `Standard_B2s` (Public IP) | `Standard_B2s` (Private only)| `Standard_D4s_v5` (Private only)|
-| **AKS System Nodes** | 1 Node (`Standard_D2s_v3`)| 2 Nodes (`Standard_D2s_v3`) | 3 Nodes (`Standard_D4s_v3`) |
-| **AKS User Pool** | Disabled | Disabled | Enabled (3 Nodes, `Standard_D4s_v3`)|
-| **AKS Service CIDR**| `10.100.0.0/16` | `10.200.0.0/16` | `10.250.0.0/16` |
+| **Container Registry** | `Basic` | `Standard` | `Premium` |
+| **AKS System Nodes** | 1 × `Standard_D2as_v4` | 2 × `Standard_D2as_v4` | 3 × `Standard_D4as_v4` |
+| **AKS User Pool** | Disabled | Disabled | 3 × `Standard_D4as_v4` |
+| **AKS Service CIDR** | `10.100.0.0/16` | `10.200.0.0/16` | `10.250.0.0/16` |
+| **Argo CD** | Enabled | Enabled | Enabled |
 | **State File Key** | `terraform.dev.tfstate` | `terraform.stg.tfstate` | `terraform.prod.tfstate` |
 
 ---
 
-## 4. How Reusability Is Achieved
+## Argo CD Configuration
 
-1. **DRY (Don't Repeat Yourself)**:
-   - Module definitions (`modules/`) encapsulate the resource blocks, associations, and Azure configurations.
-   - Root modules (`environments/{dev,stg,prod}/main.tf`) do not define raw Azure resources; they instantiate child modules.
-2. **Environment Divergence via Variables**:
-   - Environment-specific sizing, networking, and tier differences live exclusively in `terraform.tfvars`.
-   - `main.tf` is identical in structure across all environments.
-3. **Blast Radius & State Isolation**:
-   - Each environment maintains its own remote state file (`terraform.<env>.tfstate`).
-   - Changes or issues in DEV cannot corrupt or impact STG or PROD.
+Set these in each environment's `terraform.tfvars`:
+
+```hcl
+enable_argocd              = true
+argocd_server_service_type = "ClusterIP"   # or "LoadBalancer" for a public UI
+
+argocd_app_name            = "gamezone"
+argocd_app_repo_url        = "https://github.com/<org>/<manifests-repo>.git"   # empty = Argo CD only
+argocd_app_repo_path       = "k8s/dev"       # folder with manifests / Helm chart
+argocd_app_target_revision = "main"
+argocd_app_namespace       = "gamezone"
+```
+
+**Private repo**: pass credentials as environment variables in CI. Do not put them in tfvars:
+```bash
+TF_VAR_argocd_app_repo_username=git
+TF_VAR_argocd_app_repo_password=<GitHub PAT with read access>
+```
+
+**Open the Argo CD UI**:
+```bash
+az aks get-credentials --resource-group rg-app-dev --name aks-app-dev
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
+kubectl port-forward svc/argocd-server -n argocd 8080:443   # https://localhost:8080 (user: admin)
+```
 
 ---
 
-## 5. Deployment Workflow
+## CI/CD Identities (Bootstrap Layer)
 
-### Step 1: Bootstrap Remote State (Global)
+`bootstrap/` creates **user-assigned managed identities** with **GitHub federated credentials**. GitHub exchanges its OIDC token for an Azure token, so no client secret exists anywhere.
+
+| Identity | Who can log in (OIDC subject) | Roles | Used for |
+| :--- | :--- | :--- | :--- |
+| `id-gh-bootstrap` | infra repo, `ref:refs/heads/main` and `environment:bootstrap` | `Contributor` on `rg-cicd-identities`; `RBAC Administrator` on the subscription, **limited** to assigning Contributor / RBAC Administrator / Storage Blob Data Contributor; `Storage Blob Data Contributor` on the tfstate container | `bootstrap.yml` workflow |
+| `id-gh-infra-<env>` | infra repo, `environment:<env>` | `Contributor` on the subscription; `RBAC Administrator` **limited** to `AcrPull` / `AcrPush`; `Storage Blob Data Contributor` on the tfstate container | infra workflow → `environments/<env>` |
+| `id-gh-app-<env>` | app repo, `environment:<env>` | `AcrPush` on the `<env>` ACR (granted by `environments/<env>`) | app workflow → `docker push` |
+
+The role limits use Azure ABAC conditions (`bootstrap/templates/rbac-condition.tftpl`), so no pipeline identity can grant itself `Owner`.
+
+All backends use **Entra ID auth** (`use_azuread_auth = true`): no storage account keys are used. Anyone running Terraform locally needs `Storage Blob Data Contributor` on the state storage account. `global/` grants it to whoever applies it and to `state_data_contributor_object_ids`.
+
+### GitHub workflows
+
+Every workflow that logs in to Azure needs:
+```yaml
+permissions:
+  id-token: write
+  contents: read
+env:
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}           # environment variable (per env)
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+```
+Jobs of the **infra** and **app** workflows must declare `environment: dev|stg|prod`. That is what the federated credential matches, and it also selects that environment's `AZURE_CLIENT_ID`.
+
+`terraform output github_configuration` (in `bootstrap/`) prints every variable to create in both repos.
+
+---
+
+## Deployment Workflow
+
+### Step 1: Remote state storage (once, human)
 ```bash
 cd global
 terraform init
 terraform apply
 ```
+The same apply gives **you** (the `az login` identity) `Storage Blob Data Contributor` on the state account, which `use_azuread_auth` requires. Add teammates with `state_data_contributor_object_ids`. Wait a few minutes for the role to take effect before running `terraform init` in the next layer.
 
-### Step 2: Deploy Environments
+The storage account name has a random suffix. After every fresh `global` apply, copy `terraform output storage_account_name` into `bootstrap/backend.tf`, `bootstrap/terraform.tfvars`, `environments/*/backend.tf` and the `bootstrap_state` block in `environments/*/terraform.tfvars`.
+
+### Step 2: Bootstrap identities (first run: human, subscription Owner)
 ```bash
-# Deploy DEV:
-cd ../environments/dev
+cd bootstrap
+# set github_owner / infra_repo_name / app_repo_name in terraform.tfvars
 terraform init
-terraform plan
 terraform apply
+terraform output github_configuration
+```
+In GitHub:
+- **infra repo**: repository variables `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `BOOTSTRAP_AZURE_CLIENT_ID`; environments `bootstrap` (required reviewers), `dev`, `stg`, `prod`, each with an `AZURE_CLIENT_ID` variable.
+- **app repo**: repository variables `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; environments `dev`, `stg`, `prod`, each with an `AZURE_CLIENT_ID` variable.
 
-# Deploy STG:
-cd ../stg
-terraform init
-terraform plan
-terraform apply
+From then on, changes under `bootstrap/` go through `.github/workflows/bootstrap.yml`:
+PR → fmt + validate (no Azure access); merge to `main` → plan → apply after approval on the `bootstrap` environment.
 
-# Deploy PROD:
-cd ../prod
+> Changes to the **bootstrap identity's own roles** should be applied locally by an Owner. Otherwise the identity can remove its own access in the middle of an apply.
+
+### Step 3: Deploy an Environment (infra workflow, or locally)
+```bash
+cd environments/dev      # or stg / prod
 terraform init
 terraform plan
 terraform apply
 ```
+
+A single `apply` creates AKS, grants `AcrPull` (AKS) and `AcrPush` (app identity from the bootstrap state), then installs Argo CD with the `helm` provider, which uses the new cluster's credentials.

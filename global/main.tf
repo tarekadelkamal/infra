@@ -33,3 +33,25 @@ resource "azurerm_storage_container" "tfstate" {
   storage_account_name  = azurerm_storage_account.tfstate.name
   container_access_type = "private"
 }
+
+# ------------------------------------------------------------------------------
+# Data-plane access to the state.
+# All other layers use `use_azuread_auth = true` (Entra ID instead of account
+# keys). Owner/Contributor do NOT include blob data access, so whoever runs this
+# layer (az login identity), plus any extra admins, gets
+# Storage Blob Data Contributor on the account.
+# The CI identities get their access from bootstrap/.
+# Note: new role assignments can take a few minutes to take effect.
+# ------------------------------------------------------------------------------
+data "azurerm_client_config" "current" {}
+
+resource "azurerm_role_assignment" "tfstate_data_contributor" {
+  for_each = merge(
+    { deployer = data.azurerm_client_config.current.object_id },
+    { for id in var.state_data_contributor_object_ids : id => id }
+  )
+
+  scope                = azurerm_storage_account.tfstate.id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = each.value
+}

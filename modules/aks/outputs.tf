@@ -21,6 +21,36 @@ output "host" {
   sensitive   = true
 }
 
+#############################
+# Connection details (used by the helm provider to install Argo CD)
+# kube_admin_config is only populated when AAD RBAC is enabled; otherwise
+# kube_config already carries client-certificate credentials.
+#############################
+locals {
+  kube_credentials = try(
+    azurerm_kubernetes_cluster.this.kube_admin_config[0],
+    azurerm_kubernetes_cluster.this.kube_config[0]
+  )
+}
+
+output "kube_client_certificate" {
+  description = "Base64-encoded client certificate for the cluster."
+  value       = local.kube_credentials.client_certificate
+  sensitive   = true
+}
+
+output "kube_client_key" {
+  description = "Base64-encoded client key for the cluster."
+  value       = local.kube_credentials.client_key
+  sensitive   = true
+}
+
+output "kube_cluster_ca_certificate" {
+  description = "Base64-encoded cluster CA certificate."
+  value       = local.kube_credentials.cluster_ca_certificate
+  sensitive   = true
+}
+
 output "kubelet_identity" {
   description = "Kubelet managed identity details."
   value       = azurerm_kubernetes_cluster.this.kubelet_identity

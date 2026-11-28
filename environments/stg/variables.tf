@@ -1,3 +1,8 @@
+variable "environment" {
+  type        = string
+  description = "Environment name (dev, stg, prod). Used to look up this environment's identities in the bootstrap state."
+}
+
 variable "subscription_id" {
   type        = string
   description = "Azure Subscription ID"
@@ -53,35 +58,35 @@ variable "nsg_name" {
 
 variable "allowed_ssh_cidr" {
   type        = string
-  description = "Allowed CIDR for SSH access"
-  default     = "0.0.0.0/0"
-}
-
-#############################
-# Storage Account
-#############################
-variable "storage_account_name" {
-  type        = string
-  description = "Globally unique name of the storage account (3-24 alphanumeric lowercase)"
-}
-
-variable "storage_account_tier" {
-  type        = string
-  description = "Storage account tier"
-  default     = "Standard"
-}
-
-variable "storage_account_replication_type" {
-  type        = string
-  description = "Storage replication strategy (LRS, GRS, ZRS)"
-  default     = "LRS"
-}
-
-variable "storage_container_name" {
-  type        = string
-  description = "Storage container name"
+  description = "Allowed CIDR for SSH access. Null = no SSH rule (SSH was only needed for the disabled VM)."
   default     = null
 }
+
+# #############################
+# [DISABLED - not needed for AKS + Argo CD] Storage Account
+# #############################
+# variable "storage_account_name" {
+#   type        = string
+#   description = "Globally unique name of the storage account (3-24 alphanumeric lowercase)"
+# }
+#
+# variable "storage_account_tier" {
+#   type        = string
+#   description = "Storage account tier"
+#   default     = "Standard"
+# }
+#
+# variable "storage_account_replication_type" {
+#   type        = string
+#   description = "Storage replication strategy (LRS, GRS, ZRS)"
+#   default     = "LRS"
+# }
+#
+# variable "storage_container_name" {
+#   type        = string
+#   description = "Storage container name"
+#   default     = null
+# }
 
 #############################
 # Azure Container Registry (ACR)
@@ -103,56 +108,56 @@ variable "acr_admin_enabled" {
   default     = false
 }
 
-#############################
-# Virtual Machine
-#############################
-variable "vm_name" {
-  type        = string
-  description = "Name of the Linux VM"
-}
-
-variable "vm_size" {
-  type        = string
-  description = "VM size/SKU"
-  default     = "Standard_B2s"
-}
-
-variable "vm_enable_public_ip" {
-  type        = bool
-  description = "Whether to assign a public IP to the VM"
-  default     = false
-}
-
-variable "vm_admin_username" {
-  type        = string
-  description = "Admin username for the VM"
-  default     = "azureuser"
-}
-
-variable "vm_admin_password" {
-  type        = string
-  description = "Admin password for the VM (used if SSH key not set)"
-  default     = "P@ssw0rd1234!"
-  sensitive   = true
-}
-
-variable "vm_admin_ssh_public_key" {
-  type        = string
-  description = "SSH public key for the VM"
-  default     = null
-}
-
-variable "vm_os_disk_type" {
-  type        = string
-  description = "OS disk storage type"
-  default     = "Standard_LRS"
-}
-
-variable "vm_os_disk_size_gb" {
-  type        = number
-  description = "OS disk size in GB"
-  default     = 30
-}
+# #############################
+# [DISABLED - not needed for AKS + Argo CD] Virtual Machine
+# #############################
+# variable "vm_name" {
+#   type        = string
+#   description = "Name of the Linux VM"
+# }
+#
+# variable "vm_size" {
+#   type        = string
+#   description = "VM size/SKU"
+#   default     = "Standard_B2s"
+# }
+#
+# variable "vm_enable_public_ip" {
+#   type        = bool
+#   description = "Whether to assign a public IP to the VM"
+#   default     = false
+# }
+#
+# variable "vm_admin_username" {
+#   type        = string
+#   description = "Admin username for the VM"
+#   default     = "azureuser"
+# }
+#
+# variable "vm_admin_password" {
+#   type        = string
+#   description = "Admin password for the VM (used if SSH key not set)"
+#   default     = "P@ssw0rd1234!"
+#   sensitive   = true
+# }
+#
+# variable "vm_admin_ssh_public_key" {
+#   type        = string
+#   description = "SSH public key for the VM"
+#   default     = null
+# }
+#
+# variable "vm_os_disk_type" {
+#   type        = string
+#   description = "OS disk storage type"
+#   default     = "Standard_LRS"
+# }
+#
+# variable "vm_os_disk_size_gb" {
+#   type        = number
+#   description = "OS disk size in GB"
+#   default     = 30
+# }
 
 #############################
 # AKS Variables
@@ -252,4 +257,88 @@ variable "tags" {
   type        = map(string)
   description = "Resource tags"
   default     = {}
+}
+
+#############################
+# Bootstrap layer (CI/CD identities)
+#############################
+variable "bootstrap_state" {
+  type = object({
+    resource_group_name  = string
+    storage_account_name = string
+    container_name       = string
+    key                  = string
+  })
+  description = "Where the bootstrap/ state lives. Its app identity for this environment gets AcrPush. Null = do not read it."
+  default     = null
+}
+
+variable "acr_push_principal_ids" {
+  type        = list(string)
+  description = "Extra object IDs granted AcrPush on the ACR (the bootstrap app identity is added automatically)."
+  default     = []
+}
+
+#############################
+# Argo CD (GitOps)
+#############################
+variable "enable_argocd" {
+  type        = bool
+  description = "Install Argo CD on the AKS cluster."
+  default     = true
+}
+
+variable "argocd_chart_version" {
+  type        = string
+  description = "Version of the argo-cd Helm chart."
+  default     = "10.20.0"
+}
+
+variable "argocd_server_service_type" {
+  type        = string
+  description = "ClusterIP (access with kubectl port-forward) or LoadBalancer (public UI)."
+  default     = "ClusterIP"
+}
+
+variable "argocd_app_name" {
+  type        = string
+  description = "Name of the Argo CD Application for the app."
+  default     = "gamezone"
+}
+
+variable "argocd_app_repo_url" {
+  type        = string
+  description = "Git repo with the app's Kubernetes manifests / Helm chart. Empty = install Argo CD only, no Application."
+  default     = ""
+}
+
+variable "argocd_app_repo_path" {
+  type        = string
+  description = "Path inside the repo that Argo CD syncs."
+  default     = "."
+}
+
+variable "argocd_app_target_revision" {
+  type        = string
+  description = "Git branch / tag / commit to track."
+  default     = "main"
+}
+
+variable "argocd_app_namespace" {
+  type        = string
+  description = "Kubernetes namespace the app is deployed into."
+  default     = "gamezone"
+}
+
+variable "argocd_app_repo_username" {
+  type        = string
+  description = "Username for a private repo (any non-empty value works with a GitHub PAT). Null = public repo."
+  default     = null
+}
+
+variable "argocd_app_repo_password" {
+  type        = string
+  description = "Password / PAT for a private repo. Null = public repo. Pass via TF_VAR_argocd_app_repo_password, never in tfvars."
+  default     = null
+  sensitive   = true
 }

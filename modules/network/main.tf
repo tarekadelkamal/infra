@@ -45,7 +45,26 @@ resource "azurerm_network_security_rule" "allow_https" {
   network_security_group_name = azurerm_network_security_group.this.name
 }
 
+# HTTP for the app exposed through the AKS load balancer / ingress.
+# (the subnet NSG would otherwise drop internet traffic on port 80)
+resource "azurerm_network_security_rule" "allow_http" {
+  count                       = var.allow_http ? 1 : 0
+  name                        = "Allow-HTTP"
+  priority                    = 105
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Tcp"
+  source_port_range           = "*"
+  destination_port_range      = "80"
+  source_address_prefix       = "*"
+  destination_address_prefix  = "*"
+  resource_group_name         = var.resource_group_name
+  network_security_group_name = azurerm_network_security_group.this.name
+}
+
+# SSH is only needed for the (now disabled) VM. Created only when a CIDR is given.
 resource "azurerm_network_security_rule" "allow_ssh" {
+  count                       = var.allowed_ssh_cidr != null ? 1 : 0
   name                        = "Allow-SSH"
   priority                    = 110
   direction                   = "Inbound"

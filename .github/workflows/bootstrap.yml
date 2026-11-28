@@ -1,0 +1,156 @@
+# Bootstrap layer: CI/CD identities (separate workflow + separate state file)
+#
+#   pull_request -> fmt + validate only (no Azure login, no privileged token on PRs)
+#   push to main -> plan  (OIDC subject: ref:refs/heads/main)
+#                -> apply (OIDC subject: environment:bootstrap, needs approval)
+#
+# One-time GitHub setup (values come from `terraform output github_configuration`):
+#   Repository variables : AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, BOOTSTRAP_AZURE_CLIENT_ID
+#   Environment          : "bootstrap" with required reviewers
+name: bootstrap
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bootstrap/**"
+      - "modules/github-oidc-identity/**"
+      - "modules/resource-group/**"
+      - ".github/workflows/bootstrap.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "bootstrap/**"
+      - "modules/github-oidc-identity/**"
+      - "modules/resource-group/**"
+      - ".github/workflows/bootstrap.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never run two bootstrap applies at the same time
+concurrency:
+  group: bootstrap
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.17.0"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  # azurerm provider + backend authenticate with GitHub OIDC (no secrets)
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ vars.BOOTSTRAP_AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+defaults:
+  run:
+    working-directory: bootstrap
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Format check
+        run: terraform fmt -check -recursive
+
+      - name: Init (no backend)
+        run: terraform init -backend=false
+
+      - name: Validate
+        run: terraform validate
+
+  plan:
+    name: Plan
+    needs: validate
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for Azure
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform init
+
+      - name: Plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -out=tfplan -detailed-exitcode -lock-timeout=5m
+          code=$?
+          set -e
+          # 0 = no changes, 1 = error, 2 = changes present
+          if [ "$code" -eq 1 ]; then exit 1; fi
+          if [ "$code" -eq 2 ]; then echo "changes=true" >> "$GITHUB_OUTPUT"; else echo "changes=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Plan summary
+        run: |
+          {
+            echo '### Bootstrap plan'
+            echo '```'
+            terraform show -no-color tfplan
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload plan
+        if: steps.plan.outputs.changes == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-tfplan
+          path: bootstrap/tfplan
+          retention-days: 3
+
+  apply:
+    name: Apply
+    needs: plan
+    if: needs.plan.outputs.changes == 'true'
+    runs-on: ubuntu-latest
+    environment: bootstrap # required reviewers + OIDC subject environment:bootstrap
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform init
+
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-tfplan
+          path: bootstrap
+
+      - name: Apply
+        run: terraform apply -lock-timeout=5m tfplan
+
+      - name: Outputs
+        run: |
+          {
+            echo '### GitHub configuration'
+            echo '```json'
+            terraform output -json github_configuration
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

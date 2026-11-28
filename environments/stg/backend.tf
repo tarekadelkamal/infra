@@ -4,5 +4,6 @@ terraform {
     storage_account_name = "tfstatedj0qlo"
     container_name       = "tfstate"
     key                  = "terraform.stg.tfstate"
+    use_azuread_auth     = true
   }
 }
