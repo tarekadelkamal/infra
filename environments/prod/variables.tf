@@ -20,12 +20,12 @@ variable "tenant_id" {
 #############################
 variable "resource_group_name" {
   type        = string
-  description = "Name of the resource group"
+  description = "Existing resource group (created manually; read, not managed). GitHub variable RESOURCE_GROUP_NAME."
 }
 
 variable "location" {
   type        = string
-  description = "Azure region"
+  description = "Azure region. GitHub variable LOCATION."
   default     = "East US"
 }
 
@@ -93,7 +93,7 @@ variable "allowed_ssh_cidr" {
 #############################
 variable "acr_name" {
   type        = string
-  description = "Globally unique name for the Azure Container Registry"
+  description = "Globally unique name for the Azure Container Registry. GitHub variable ACR_NAME."
 }
 
 variable "acr_sku" {
@@ -162,9 +162,9 @@ variable "acr_admin_enabled" {
 #############################
 # AKS Variables
 #############################
-variable "aks_cluster_name" {
+variable "aks_name" {
   type        = string
-  description = "Name of the AKS cluster"
+  description = "Name of the AKS cluster. GitHub variable AKS_NAME."
 }
 
 variable "aks_dns_prefix" {
@@ -277,6 +277,49 @@ variable "acr_push_principal_ids" {
   type        = list(string)
   description = "Extra object IDs granted AcrPush on the ACR (the bootstrap app identity is added automatically)."
   default     = []
+}
+
+#############################
+# App repo: publisher identity + GitHub environment variables
+# Values come from the infra repo's `production` environment as TF_VAR_<name>.
+#############################
+variable "image_repository" {
+  type        = string
+  description = "Image repository inside the ACR the app pushes to (e.g. gamezone). GitHub variable IMAGE_REPOSITORY."
+}
+
+variable "app_namespace" {
+  type        = string
+  description = "Kubernetes namespace the app is deployed into. GitHub variable APP_NAMESPACE."
+}
+
+variable "github_owner" {
+  type        = string
+  description = "GitHub user or organization that owns the app repo. GitHub variable OWNER_GITHUB."
+}
+
+variable "app_repo_name" {
+  type        = string
+  description = "Name of the app repository (without the owner). GitHub variable APP_REPO_NAME."
+}
+
+variable "app_environment_name" {
+  type        = string
+  description = "Existing GitHub environment in the app repo that receives the variables."
+  default     = "production"
+}
+
+variable "github_token" {
+  type        = string
+  description = "Fine-grained PAT for the app repo (Variables + Environments read/write). Secret TF_VAR_GITHUB_TOKEN."
+  sensitive   = true
+  ephemeral   = true # used only by the github provider; never written to the plan file or state
+}
+
+variable "app_federated_subject" {
+  type        = string
+  description = "OIDC subject the app repo logs in with. Null/empty = repo:<github_owner>/<app_repo_name>:environment:<app_environment_name>."
+  default     = null
 }
 
 #############################

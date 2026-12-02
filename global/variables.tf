@@ -21,6 +21,17 @@ variable "storage_account_name_prefix" {
   }
 }
 
+variable "storage_account_name" {
+  description = "Exact storage account name (e.g. tfstateouf2a8, the name environments/prod/backend.tf expects). Null = prefix + random suffix."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.storage_account_name == null || can(regex("^[a-z0-9]{3,24}$", var.storage_account_name))
+    error_message = "storage_account_name must be 3-24 lowercase letters or numbers."
+  }
+}
+
 variable "container_name" {
   description = "Name of the private blob container used for Terraform state."
   type        = string
@@ -39,6 +50,12 @@ variable "tags" {
 
 variable "state_data_contributor_object_ids" {
   description = "Extra Entra ID object IDs (users/groups) that need to read/write Terraform state. The identity running this layer is always added."
+  type        = list(string)
+  default     = []
+}
+
+variable "state_container_data_contributor_object_ids" {
+  description = "Object IDs (e.g. the github-terraform-infra service principal) granted Storage Blob Data Contributor on the state container only."
   type        = list(string)
   default     = []
 }

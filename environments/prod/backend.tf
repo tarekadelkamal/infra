@@ -1,9 +1,12 @@
+# Production state (created manually, see README). Entra ID auth with GitHub
+# OIDC in CI, Azure CLI locally: no storage account keys are used.
 terraform {
   backend "azurerm" {
     resource_group_name  = "tfstate-rg"
-    storage_account_name = "tfstatedj0qlo"
+    storage_account_name = "tfstateouf2a8"
     container_name       = "tfstate"
-    key                  = "terraform.prod.tfstate"
+    key                  = "infra/terraform.tfstate"
+    use_oidc             = true
     use_azuread_auth     = true
   }
 }

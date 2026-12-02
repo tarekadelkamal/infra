@@ -1,9 +1,10 @@
 environment     = "prod"
 subscription_id = "bab79429-6d4a-482f-9cb9-e76d165fd4ae"
 
-# Resource Group
-resource_group_name = "rg-app-prod"
-location            = "East US"
+# resource_group_name, location, acr_name, aks_name, image_repository,
+# app_namespace, github_owner, app_repo_name, github_token come from the
+# GitHub `production` environment as TF_VAR_<name> (see terraform.tfvars.example).
+# Do not set them here: terraform.tfvars overrides TF_VAR_ environment variables.
 
 # Network
 vnet_name          = "vnet-app-prod"
@@ -31,8 +32,7 @@ subnets = {
 # storage_account_replication_type = "GRS"
 # storage_container_name           = "prod-data"
 
-# Azure Container Registry
-acr_name          = "acrappprod2026"
+# Azure Container Registry (acr_name: TF_VAR_acr_name)
 acr_sku           = "Premium"
 acr_admin_enabled = false # OIDC/AcrPull are used; no shared admin credential needed
 
@@ -46,8 +46,7 @@ acr_admin_enabled = false # OIDC/AcrPull are used; no shared admin credential ne
 # vm_os_disk_type     = "Premium_LRS"
 # vm_os_disk_size_gb  = 64
 
-# AKS Cluster
-aks_cluster_name          = "aks-app-prod"
+# AKS Cluster (aks_name: TF_VAR_aks_name)
 aks_dns_prefix            = "aks-app-prod"
 aks_kubernetes_version    = "1.35.9"
 aks_system_node_count     = 3
@@ -58,13 +57,14 @@ aks_user_vm_size          = "Standard_D4as_v4"
 aks_service_cidr          = "10.250.0.0/16"
 aks_dns_service_ip        = "10.250.0.10"
 
-# Bootstrap layer: the app identity for this environment gets AcrPush automatically
-bootstrap_state = {
-  resource_group_name  = "tfstate-rg"
-  storage_account_name = "tfstatedj0qlo"
-  container_name       = "tfstate"
-  key                  = "terraform.bootstrap.tfstate"
-}
+# [DISABLED] Bootstrap layer app identity. AcrPush now goes to github-app-publisher
+# (main.tf), and the production pipeline identity cannot read this state account.
+# bootstrap_state = {
+#   resource_group_name  = "tfstate-rg"
+#   storage_account_name = "tfstatedj0qlo"
+#   container_name       = "tfstate"
+#   key                  = "terraform.bootstrap.tfstate"
+# }
 
 # Extra principals that need AcrPush (optional)
 acr_push_principal_ids = []

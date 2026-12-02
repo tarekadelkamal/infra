@@ -1,0 +1,159 @@
+# Production infrastructure (environments/prod): ACR, AKS, Argo CD,
+# app publisher identity and the app repo's environment variables.
+#
+#   push to main (paths below) -> fmt, init, validate, plan
+#   workflow_dispatch          -> same, plus apply when input `apply` is true (main only)
+#     destroy                  -> the plan becomes a destroy plan (dry run on its own)
+#     destroy + apply          -> destroys everything this root manages; requires
+#                                 confirm_destroy = "destroy production"
+#
+# Azure login: GitHub OIDC as `github-terraform-infra`
+# (federated subject repo:<owner>/<infra-repo>:environment:production). No client secrets.
+# All inputs come from the infra repo's `production` environment (see README).
+name: infra
+run-name: >-
+  ${{ github.event_name == 'push' && github.event.head_commit.message
+  || inputs.destroy && inputs.apply && 'DESTROY production'
+  || inputs.destroy && 'Destroy plan (dry run)'
+  || inputs.apply && 'Plan + apply'
+  || 'Plan' }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "environments/prod/**"
+      - "modules/**"
+      - ".github/workflows/infra.yml"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply the plan from this run"
+        type: boolean
+        default: false
+      destroy:
+        description: "DESTROY: plan the removal of everything Terraform manages in production (AKS, ACR + images, VNet, Argo CD, app publisher, app repo variables). Dry run unless 'apply' is also ticked."
+        type: boolean
+        default: false
+      confirm_destroy:
+        description: "Required for destroy + apply: type exactly  destroy production"
+        type: string
+        default: ""
+
+permissions:
+  id-token: write # OIDC token for Azure
+  contents: read
+
+# Never run two plans/applies against the same state at once
+concurrency:
+  group: infra-production
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    name: Terraform (production)
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: environments/prod
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+
+      # azurerm / azuread providers and the azurerm backend: GitHub OIDC
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+
+      # Terraform inputs (production environment variables)
+      TF_VAR_resource_group_name: ${{ vars.RESOURCE_GROUP_NAME }}
+      TF_VAR_location: ${{ vars.LOCATION }}
+      TF_VAR_acr_name: ${{ vars.ACR_NAME }}
+      TF_VAR_aks_name: ${{ vars.AKS_NAME }}
+      TF_VAR_image_repository: ${{ vars.IMAGE_REPOSITORY }}
+      TF_VAR_app_namespace: ${{ vars.APP_NAMESPACE }}
+      TF_VAR_github_owner: ${{ vars.OWNER_GITHUB }}
+      TF_VAR_app_repo_name: ${{ vars.APP_REPO_NAME }}
+      TF_VAR_app_environment_name: ${{ vars.APP_ENVIRONMENT_NAME || 'production' }}
+      TF_VAR_app_federated_subject: ${{ vars.APP_FEDERATED_SUBJECT }} # empty = computed default
+      TF_VAR_github_token: ${{ secrets.TF_VAR_GITHUB_TOKEN }}
+    steps:
+      # Fail before touching anything if a destroy would run without confirmation.
+      - name: Check destroy confirmation
+        if: inputs.destroy && inputs.apply
+        working-directory: ${{ github.workspace }}
+        env:
+          CONFIRM: ${{ inputs.confirm_destroy }} # via env, never inlined into the script
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Destroy is only allowed from main (got $REF)."
+            exit 1
+          fi
+          if [ "$CONFIRM" != "destroy production" ]; then
+            echo "::error::confirm_destroy must be exactly 'destroy production'. Nothing was changed."
+            exit 1
+          fi
+          echo "::warning::Destroy confirmed: everything Terraform manages in production will be deleted."
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.0"
+          terraform_wrapper: false
+
+      - name: Terraform fmt
+        run: terraform fmt -check -recursive . ../../modules
+
+      - name: Terraform init
+        run: terraform init -lock-timeout=5m
+
+      - name: Terraform validate
+        run: terraform validate
+
+      - name: Terraform plan
+        env:
+          DESTROY: ${{ inputs.destroy == true }}
+        run: |
+          if [ "$DESTROY" = "true" ]; then
+            terraform plan -destroy -out=tfplan -lock-timeout=5m
+          else
+            terraform plan -out=tfplan -lock-timeout=5m
+          fi
+
+      # Human-readable plan only: sensitive values are redacted. The binary
+      # tfplan holds prior state (e.g. AKS credentials), so it never leaves the runner.
+      - name: Render plan
+        run: terraform show -no-color tfplan > tfplan.txt
+
+      - name: Upload plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan-production-${{ inputs.destroy && 'destroy-' || '' }}${{ github.run_id }}
+          path: environments/prod/tfplan.txt
+          retention-days: 7
+
+      - name: Plan summary
+        env:
+          TITLE: "${{ inputs.destroy && '### :warning: Terraform DESTROY plan (production)' || '### Terraform plan (production)' }}"
+        run: |
+          {
+            echo "$TITLE"
+            echo '```'
+            cat tfplan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Applies exactly the plan above (saved plan file, no -auto-approve).
+      # For a destroy plan this deletes everything; the confirmation step guards it.
+      - name: ${{ inputs.destroy && 'Terraform apply (DESTROY)' || 'Terraform apply' }}
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.apply && github.ref == 'refs/heads/main'
+          && (!inputs.destroy || inputs.confirm_destroy == 'destroy production')
+        run: terraform apply -lock-timeout=5m tfplan

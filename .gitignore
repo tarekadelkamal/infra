@@ -18,6 +18,7 @@ override.tf.json
 # Plan output
 *.tfplan
 tfplan
+tfplan.txt
 
 # CLI config
 .terraformrc

@@ -1,12 +1,14 @@
 #############################
-# Azure Resource Group
+# Azure Resource Group (created manually; the pipeline identity only has
+# Contributor on it, so Terraform reads it instead of managing it)
 #############################
-module "resource_group" {
-  source   = "../../modules/resource-group"
-  name     = var.resource_group_name
-  location = var.location
-  tags     = var.tags
+data "azurerm_resource_group" "this" {
+  name = var.resource_group_name
 }
+
+data "azurerm_client_config" "current" {}
+
+data "azuread_client_config" "current" {}
 
 #############################
 # Network (VNet, Subnets, NSGs)
@@ -14,8 +16,8 @@ module "resource_group" {
 module "network" {
   source = "../../modules/network"
 
-  resource_group_name = module.resource_group.name
-  location            = module.resource_group.location
+  resource_group_name = data.azurerm_resource_group.this.name
+  location            = var.location
   vnet_name           = var.vnet_name
   address_space       = var.vnet_address_space
   nsg_name            = var.nsg_name
@@ -30,8 +32,8 @@ module "network" {
 # module "storage" {
 #   source = "../../modules/storage"
 #
-#   resource_group_name      = module.resource_group.name
-#   location                 = module.resource_group.location
+#   resource_group_name      = data.azurerm_resource_group.this.name
+#   location                 = var.location
 #   storage_account_name     = var.storage_account_name
 #   account_tier             = var.storage_account_tier
 #   account_replication_type = var.storage_account_replication_type
@@ -46,8 +48,8 @@ module "acr" {
   source = "../../modules/acr"
 
   acr_name            = var.acr_name
-  resource_group_name = module.resource_group.name
-  location            = module.resource_group.location
+  resource_group_name = data.azurerm_resource_group.this.name
+  location            = var.location
   sku                 = var.acr_sku
   admin_enabled       = var.acr_admin_enabled
   tags                = var.tags
@@ -60,8 +62,8 @@ module "acr" {
 #   source = "../../modules/virtual-machine"
 #
 #   vm_name              = var.vm_name
-#   resource_group_name  = module.resource_group.name
-#   location             = module.resource_group.location
+#   resource_group_name  = data.azurerm_resource_group.this.name
+#   location             = var.location
 #   subnet_id            = module.network.subnet_ids["vm"]
 #   vm_size              = var.vm_size
 #   enable_public_ip     = var.vm_enable_public_ip
@@ -79,9 +81,9 @@ module "acr" {
 module "aks" {
   source = "../../modules/aks"
 
-  cluster_name        = var.aks_cluster_name
-  location            = module.resource_group.location
-  resource_group_name = module.resource_group.name
+  cluster_name        = var.aks_name
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.this.name
   dns_prefix          = var.aks_dns_prefix
   kubernetes_version  = var.aks_kubernetes_version
 
@@ -113,6 +115,11 @@ resource "azurerm_role_assignment" "aks_acr_pull" {
   scope                = module.acr.acr_id
   role_definition_name = "AcrPull"
   principal_id         = module.aks.kubelet_identity[0].object_id
+  principal_type       = "ServicePrincipal"
+
+  # the kubelet identity is created in the same apply and may not have
+  # replicated in Entra ID yet
+  skip_service_principal_aad_check = true
 }
 
 #############################
@@ -150,6 +157,86 @@ resource "azurerm_role_assignment" "acr_push" {
   role_definition_name = "AcrPush"
   principal_id         = each.value
   principal_type       = "ServicePrincipal"
+}
+
+#############################
+# App publisher identity (app repo -> Azure via GitHub OIDC, no secret)
+# Created with Application.ReadWrite.OwnedBy: the pipeline app owns what it creates.
+#############################
+locals {
+  app_federated_subject = coalesce(
+    var.app_federated_subject,
+    "repo:${var.github_owner}/${var.app_repo_name}:environment:${var.app_environment_name}"
+  )
+}
+
+resource "azuread_application" "app_publisher" {
+  display_name     = "github-app-publisher"
+  sign_in_audience = "AzureADMyOrg" # single tenant
+  owners           = [data.azuread_client_config.current.object_id]
+}
+
+resource "azuread_service_principal" "app_publisher" {
+  client_id = azuread_application.app_publisher.client_id
+  owners    = [data.azuread_client_config.current.object_id]
+}
+
+resource "azuread_application_federated_identity_credential" "app_publisher" {
+  application_id = azuread_application.app_publisher.id
+  display_name   = "github-${var.app_repo_name}-${var.app_environment_name}"
+  description    = "GitHub Actions: ${local.app_federated_subject}"
+  issuer         = "https://token.actions.githubusercontent.com"
+  audiences      = ["api://AzureADTokenExchange"]
+  subject        = local.app_federated_subject
+}
+
+# Lets the app repo's workflow `docker push` to the registry.
+# Allowed by the RBAC Administrator condition (AcrPush / AcrPull only).
+resource "azurerm_role_assignment" "app_publisher_acr_push" {
+  scope                = module.acr.acr_id
+  role_definition_name = "AcrPush"
+  principal_id         = azuread_service_principal.app_publisher.object_id
+  principal_type       = "ServicePrincipal"
+
+  # new service principal: may not have replicated in Entra ID yet
+  skip_service_principal_aad_check = true
+}
+
+#############################
+# Publish identifiers to the app repo's GitHub environment (no secrets).
+# The repo and the environment already exist; Terraform only manages these variables.
+#############################
+locals {
+  app_repo_variables = {
+    AZURE_CLIENT_ID       = azuread_application.app_publisher.client_id
+    AZURE_TENANT_ID       = data.azuread_client_config.current.tenant_id
+    AZURE_SUBSCRIPTION_ID = data.azurerm_client_config.current.subscription_id
+    ACR_LOGIN_SERVER      = module.acr.login_server
+    ACR_NAME              = module.acr.acr_name
+    IMAGE_REPOSITORY      = var.image_repository
+    AKS_CLUSTER_NAME      = module.aks.cluster_name
+    AKS_RESOURCE_GROUP    = data.azurerm_resource_group.this.name
+    AKS_NAMESPACE         = var.app_namespace
+  }
+}
+
+resource "github_actions_environment_variable" "app" {
+  for_each = local.app_repo_variables
+
+  repository    = var.app_repo_name
+  environment   = var.app_environment_name
+  variable_name = each.key
+  value         = each.value
+
+  # publish only once everything the app workflow needs is in place
+  depends_on = [
+    module.acr,
+    module.aks,
+    azuread_service_principal.app_publisher,
+    azuread_application_federated_identity_credential.app_publisher,
+    azurerm_role_assignment.app_publisher_acr_push,
+    azurerm_role_assignment.aks_acr_pull,
+  ]
 }
 
 #############################

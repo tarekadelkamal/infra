@@ -18,7 +18,7 @@ resource "azurerm_resource_group" "tfstate" {
 }
 
 resource "azurerm_storage_account" "tfstate" {
-  name                            = "${var.storage_account_name_prefix}${random_string.suffix.result}"
+  name                            = coalesce(var.storage_account_name, "${var.storage_account_name_prefix}${random_string.suffix.result}")
   resource_group_name             = azurerm_resource_group.tfstate.name
   location                        = azurerm_resource_group.tfstate.location
   account_tier                    = "Standard"
@@ -40,7 +40,7 @@ resource "azurerm_storage_container" "tfstate" {
 # keys). Owner/Contributor do NOT include blob data access, so whoever runs this
 # layer (az login identity), plus any extra admins, gets
 # Storage Blob Data Contributor on the account.
-# The CI identities get their access from bootstrap/.
+# Pipeline identities (github-terraform-infra) get it on the container only.
 # Note: new role assignments can take a few minutes to take effect.
 # ------------------------------------------------------------------------------
 data "azurerm_client_config" "current" {}
@@ -52,6 +52,14 @@ resource "azurerm_role_assignment" "tfstate_data_contributor" {
   )
 
   scope                = azurerm_storage_account.tfstate.id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = each.value
+}
+
+resource "azurerm_role_assignment" "tfstate_container_data_contributor" {
+  for_each = toset(var.state_container_data_contributor_object_ids)
+
+  scope                = azurerm_storage_container.tfstate.resource_manager_id
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = each.value
 }

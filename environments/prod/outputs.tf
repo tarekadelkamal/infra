@@ -1,11 +1,11 @@
 output "resource_group_name" {
   description = "Name of the Resource Group"
-  value       = module.resource_group.name
+  value       = data.azurerm_resource_group.this.name
 }
 
 output "resource_group_id" {
   description = "ID of the Resource Group"
-  value       = module.resource_group.id
+  value       = data.azurerm_resource_group.this.id
 }
 
 output "vnet_id" {
@@ -97,10 +97,38 @@ output "argocd_application" {
 
 output "get_credentials_command" {
   description = "Command to fetch kubeconfig for the cluster"
-  value       = "az aks get-credentials --resource-group ${module.resource_group.name} --name ${module.aks.cluster_name}"
+  value       = "az aks get-credentials --resource-group ${data.azurerm_resource_group.this.name} --name ${module.aks.cluster_name}"
 }
 
 output "acr_push_principal_ids" {
   description = "Principals granted AcrPush on the ACR"
   value       = local.acr_push_principal_ids
+}
+
+#############################
+# Identifiers for the app pipeline (no secrets)
+#############################
+output "app_publisher_client_id" {
+  description = "Client ID of github-app-publisher (app repo AZURE_CLIENT_ID)"
+  value       = azuread_application.app_publisher.client_id
+}
+
+output "app_publisher_object_id" {
+  description = "Object ID of the github-app-publisher service principal (holds AcrPush)"
+  value       = azuread_service_principal.app_publisher.object_id
+}
+
+output "acr_id" {
+  description = "ACR resource ID"
+  value       = module.acr.acr_id
+}
+
+output "aks_name" {
+  description = "AKS cluster name"
+  value       = module.aks.cluster_name
+}
+
+output "kubelet_object_id" {
+  description = "Object ID of the AKS kubelet identity (holds AcrPull)"
+  value       = module.aks.kubelet_identity[0].object_id
 }

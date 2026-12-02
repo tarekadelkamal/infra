@@ -74,8 +74,9 @@ module "resource_group" {
 
 #############################
 # Bootstrap identity: runs the bootstrap workflow (this layer)
-#   plan  job -> push to main        (ref:refs/heads/main)
-#   apply job -> GitHub environment  (environment:bootstrap, required reviewers)
+#   LEGACY (dev/stg only): the bootstrap workflow was removed; this layer is
+#   applied locally by a subscription Owner. The federated subjects below are
+#   unused until a workflow logs in with them again.
 #
 # WARNING: this identity manages its own role assignments. Changes to the
 # role_assignments below must be applied locally by a subscription Owner,

@@ -28,6 +28,11 @@ output "state_data_contributors" {
   value       = { for k, ra in azurerm_role_assignment.tfstate_data_contributor : k => ra.principal_id }
 }
 
+output "state_container_data_contributors" {
+  description = "Object IDs granted Storage Blob Data Contributor on the state container only."
+  value       = [for ra in azurerm_role_assignment.tfstate_container_data_contributor : ra.principal_id]
+}
+
 output "backend_config_reference" {
   description = "Reference block to copy into bootstrap/ and environment backend.tf files"
   value       = <<EOT
@@ -36,7 +41,8 @@ terraform {
     resource_group_name  = "${azurerm_resource_group.tfstate.name}"
     storage_account_name = "${azurerm_storage_account.tfstate.name}"
     container_name       = "${azurerm_storage_container.tfstate.name}"
-    key                  = "terraform.<bootstrap|dev|stg|prod>.tfstate"
+    key                  = "infra/terraform.tfstate" # prod; dev/stg/bootstrap: terraform.<layer>.tfstate
+    use_oidc             = true
     use_azuread_auth     = true
   }
 }
