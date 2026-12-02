@@ -13,7 +13,7 @@ The repo is split into **layers**, each with its own state file and lifecycle:
 
 | Layer | Folder | Creates | State | Run by |
 | :--- | :--- | :--- | :--- | :--- |
-| 0. Global | `global/` | State storage `tfstate-rg / tfstateouf2a8 / tfstate` + blob data access | local (`global/terraform.tfstate`) | a human, once |
+| 0. Global | `global/` | State storage `rg-portfolio-prod / tfstateouf2a8 / tfstate` + blob data access | local (`global/terraform.tfstate`) | a human, once |
 | 1. Bootstrap (legacy, dev/stg only) | `bootstrap/` | CI/CD managed identities (GitHub OIDC) + RBAC | `terraform.bootstrap.tfstate` | a subscription Owner, locally (no workflow) |
 | 2. Environments | `environments/{dev,stg}/` | RG, VNet, ACR, AKS, Argo CD | `terraform.<env>.tfstate` | infra workflow (per-environment identity) |
 | 2. Production | `environments/prod/` | VNet, ACR, AKS, Argo CD, app publisher identity, app repo variables (RG is read, not managed) | `tfstateouf2a8`, key `infra/terraform.tfstate` | `.github/workflows/infra.yml` as `github-terraform-infra` (see [Production pipeline](#production-pipeline-environmentsprod)) |
@@ -166,7 +166,7 @@ cd global
 terraform init
 terraform apply
 ```
-`global/terraform.tfvars` sets the exact names (`tfstate-rg` / `tfstateouf2a8` / `tfstate`) that `environments/prod/backend.tf` expects. The apply grants `Storage Blob Data Contributor`, which `use_azuread_auth` requires:
+`global/terraform.tfvars` sets the exact names (`rg-portfolio-prod` / `tfstateouf2a8` / `tfstate`) that `environments/prod/backend.tf` expects. The apply grants `Storage Blob Data Contributor`, which `use_azuread_auth` requires:
 - to **you** (the `az login` identity) and `state_data_contributor_object_ids`, on the storage account;
 - to `pipeline_principal_object_id` (the `github-terraform-infra` service principal) and `state_container_data_contributor_object_ids`, on the `tfstate` container only.
 
@@ -212,7 +212,7 @@ Production does **not** use the bootstrap layer. It runs in `.github/workflows/i
 | Managed by Terraform | Read only (created manually) |
 | :--- | :--- |
 | VNet, subnet, NSG, ACR, AKS, Argo CD | Resource group |
-| Entra app `github-app-publisher` + service principal + federated credential | State storage `tfstate-rg / tfstateouf2a8 / tfstate` |
+| Entra app `github-app-publisher` + service principal + federated credential | State storage `rg-portfolio-prod / tfstateouf2a8 / tfstate` |
 | `AcrPull` for the AKS kubelet identity, `AcrPush` for `github-app-publisher` (both on the ACR) | `github-terraform-infra`, its roles and Graph permission |
 | Variables in the app repo's `production` environment (identifiers only) | The app repo and its `production` environment |
 
@@ -275,7 +275,7 @@ Details per step:
    cd global && terraform init && terraform plan && terraform apply
    ```
    This creates:
-   - **state storage** `tfstate-rg / tfstateouf2a8 / tfstate`, with `Storage Blob Data Contributor` for you (account) and `github-terraform-infra` (container);
+   - **state storage** `rg-portfolio-prod / tfstateouf2a8 / tfstate`, with `Storage Blob Data Contributor` for you (account) and `github-terraform-infra` (container);
    - the **production resource group**;
    - **`github-terraform-infra` roles on that resource group**: `Contributor`, and `Role Based Access Control Administrator` limited to AcrPush/AcrPull. No subscription-scope roles are assigned.
 

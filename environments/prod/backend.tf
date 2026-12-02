@@ -2,7 +2,7 @@
 # OIDC in CI, Azure CLI locally: no storage account keys are used.
 terraform {
   backend "azurerm" {
-    resource_group_name  = "tfstate-rg"
+    resource_group_name  = "rg-portfolio-prod" # where global/ created the state account
     storage_account_name = "tfstateouf2a8"
     container_name       = "tfstate"
     key                  = "infra/terraform.tfstate"

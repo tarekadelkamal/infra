@@ -170,10 +170,26 @@ resource "azurerm_role_assignment" "acr_push" {
 # app_federated_subject overrides them with one exact subject.
 data "github_user" "app_owner" {
   username = var.github_owner
+
+  lifecycle {
+    postcondition {
+      condition     = self.id != null && self.id != ""
+      error_message = "GitHub user/organization '${var.github_owner}' was not found. Check the OWNER_GITHUB variable."
+    }
+  }
 }
 
+# The provider returns empty attributes (no error) when the repo is missing
+# OR the token cannot see it, so fail here with a clear message instead.
 data "github_repository" "app" {
   full_name = "${var.github_owner}/${var.app_repo_name}"
+
+  lifecycle {
+    postcondition {
+      condition     = self.repo_id != null
+      error_message = "App repo '${var.github_owner}/${var.app_repo_name}' not found with TF_VAR_GITHUB_TOKEN. Check that APP_REPO_NAME is only the repo name (no owner/URL), and that the fine-grained token's resource owner is '${var.github_owner}' and its repository access includes this repo (Variables + Environments: read and write)."
+    }
+  }
 }
 
 locals {
