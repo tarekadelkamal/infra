@@ -55,9 +55,42 @@ variable "state_data_contributor_object_ids" {
 }
 
 variable "state_container_data_contributor_object_ids" {
-  description = "Object IDs (e.g. the github-terraform-infra service principal) granted Storage Blob Data Contributor on the state container only."
+  description = "Extra object IDs granted Storage Blob Data Contributor on the state container only (the pipeline principal is added automatically)."
   type        = list(string)
   default     = []
+}
+
+#############################
+# Production prerequisites
+#############################
+variable "pipeline_principal_object_id" {
+  description = "Object ID of the github-terraform-infra service principal (az ad sp show --id <client-id> --query id -o tsv). Not the client ID."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.pipeline_principal_object_id))
+    error_message = "pipeline_principal_object_id must be a GUID (the service principal's object ID)."
+  }
+}
+
+variable "production_resource_group_name" {
+  description = "Production resource group. Must equal RESOURCE_GROUP_NAME in the infra repo's production environment."
+  type        = string
+}
+
+variable "production_location" {
+  description = "Region of the production resource group."
+  type        = string
+  default     = "East US"
+}
+
+variable "production_tags" {
+  description = "Tags for the production resource group."
+  type        = map(string)
+  default = {
+    Environment = "production"
+    ManagedBy   = "Terraform (global)"
+  }
 }
 
 variable "subscription_id" {

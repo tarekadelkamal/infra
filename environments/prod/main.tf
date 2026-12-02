@@ -163,11 +163,32 @@ resource "azurerm_role_assignment" "acr_push" {
 # App publisher identity (app repo -> Azure via GitHub OIDC, no secret)
 # Created with Application.ReadWrite.OwnedBy: the pipeline app owns what it creates.
 #############################
+# GitHub sends one of two subject formats, depending on account/repo settings:
+#   repo:<owner>/<repo>:environment:<env>                        (classic)
+#   repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<env>   (ID-based; this account's infra repo uses it)
+# Both are registered, so the app repo can log in either way, unless
+# app_federated_subject overrides them with one exact subject.
+data "github_user" "app_owner" {
+  username = var.github_owner
+}
+
+data "github_repository" "app" {
+  full_name = "${var.github_owner}/${var.app_repo_name}"
+}
+
 locals {
+  app_subject_overridden = try(trimspace(var.app_federated_subject), "") != ""
+
   app_federated_subject = coalesce(
     var.app_federated_subject,
     "repo:${var.github_owner}/${var.app_repo_name}:environment:${var.app_environment_name}"
   )
+
+  app_federated_subject_id_based = join("", [
+    "repo:${var.github_owner}@${data.github_user.app_owner.id}",
+    "/${var.app_repo_name}@${data.github_repository.app.repo_id}",
+    ":environment:${var.app_environment_name}",
+  ])
 }
 
 resource "azuread_application" "app_publisher" {
@@ -188,6 +209,17 @@ resource "azuread_application_federated_identity_credential" "app_publisher" {
   issuer         = "https://token.actions.githubusercontent.com"
   audiences      = ["api://AzureADTokenExchange"]
   subject        = local.app_federated_subject
+}
+
+resource "azuread_application_federated_identity_credential" "app_publisher_id_based" {
+  count = local.app_subject_overridden ? 0 : 1
+
+  application_id = azuread_application.app_publisher.id
+  display_name   = "github-${var.app_repo_name}-${var.app_environment_name}-ids"
+  description    = "GitHub Actions (ID-based subject): ${local.app_federated_subject_id_based}"
+  issuer         = "https://token.actions.githubusercontent.com"
+  audiences      = ["api://AzureADTokenExchange"]
+  subject        = local.app_federated_subject_id_based
 }
 
 # Lets the app repo's workflow `docker push` to the registry.
@@ -234,6 +266,7 @@ resource "github_actions_environment_variable" "app" {
     module.aks,
     azuread_service_principal.app_publisher,
     azuread_application_federated_identity_credential.app_publisher,
+    azuread_application_federated_identity_credential.app_publisher_id_based,
     azurerm_role_assignment.app_publisher_acr_push,
     azurerm_role_assignment.aks_acr_pull,
   ]

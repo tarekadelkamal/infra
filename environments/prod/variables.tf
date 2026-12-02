@@ -318,7 +318,7 @@ variable "github_token" {
 
 variable "app_federated_subject" {
   type        = string
-  description = "OIDC subject the app repo logs in with. Null/empty = repo:<github_owner>/<app_repo_name>:environment:<app_environment_name>."
+  description = "Exact OIDC subject for the app repo. Null/empty = register both the classic (repo:<owner>/<repo>:environment:<env>) and the ID-based (repo:<owner>@<id>/<repo>@<id>:environment:<env>) subjects."
   default     = null
 }
 

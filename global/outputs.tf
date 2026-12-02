@@ -28,6 +28,20 @@ output "state_data_contributors" {
   value       = { for k, ra in azurerm_role_assignment.tfstate_data_contributor : k => ra.principal_id }
 }
 
+output "production_resource_group_id" {
+  description = "ID of the production resource group (read by environments/prod)."
+  value       = azurerm_resource_group.production.id
+}
+
+output "pipeline_role_assignments" {
+  description = "Roles held by the production pipeline identity (github-terraform-infra)."
+  value = {
+    contributor = azurerm_role_assignment.pipeline_rg_contributor.scope
+    rbac_admin  = azurerm_role_assignment.pipeline_rg_rbac_admin.scope
+    state_blob  = azurerm_role_assignment.tfstate_container_data_contributor[var.pipeline_principal_object_id].scope
+  }
+}
+
 output "state_container_data_contributors" {
   description = "Object IDs granted Storage Blob Data Contributor on the state container only."
   value       = [for ra in azurerm_role_assignment.tfstate_container_data_contributor : ra.principal_id]

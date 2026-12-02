@@ -168,7 +168,9 @@ terraform apply
 ```
 `global/terraform.tfvars` sets the exact names (`tfstate-rg` / `tfstateouf2a8` / `tfstate`) that `environments/prod/backend.tf` expects. The apply grants `Storage Blob Data Contributor`, which `use_azuread_auth` requires:
 - to **you** (the `az login` identity) and `state_data_contributor_object_ids`, on the storage account;
-- to `state_container_data_contributor_object_ids` (the `github-terraform-infra` service principal), on the `tfstate` container only.
+- to `pipeline_principal_object_id` (the `github-terraform-infra` service principal) and `state_container_data_contributor_object_ids`, on the `tfstate` container only.
+
+The same apply also creates the **production resource group** (`production_resource_group_name`, which must equal `RESOURCE_GROUP_NAME`). On that group it gives `github-terraform-infra` `Contributor` plus `Role Based Access Control Administrator` limited to AcrPush/AcrPull (condition in `global/templates/rbac-condition.tftpl`). See [Setup order](#setup-order-one-time-in-this-order).
 
 Wait a few minutes for the roles to take effect before running `terraform init` in the next layer. The state of this layer is local (`global/terraform.tfstate`, git-ignored). Keep it safe, because it's the only record of what `global/` created.
 
@@ -229,7 +231,7 @@ Set these in the **infra repo → Settings → Environments → `production`**. 
 | `github_owner` | variable `OWNER_GITHUB` | `<org>` |
 | `app_repo_name` | variable `APP_REPO_NAME` | `<app-repo>` |
 | `app_environment_name` | variable `APP_ENVIRONMENT_NAME` (optional) | `production` (default) |
-| `app_federated_subject` | variable `APP_FEDERATED_SUBJECT` (optional) | `repo:<org>/<app-repo>:environment:production` (default) |
+| `app_federated_subject` | variable `APP_FEDERATED_SUBJECT` (optional) | leave unset: both subject formats are registered automatically |
 | `github_token` | **secret** `TF_VAR_GITHUB_TOKEN` | fine-grained PAT |
 | *(Azure login)* | variables `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID` | client ID of `github-terraform-infra`, tenant ID, subscription ID |
 
@@ -243,40 +245,43 @@ Terraform writes these variables to the **app repo's `production` environment**:
 ### Setup order (one time, in this order)
 
 ```text
-1. Entra app (manual) ──► 2. global/ (human) ──► 3. RG + roles (manual) ──► 4. GitHub envs (manual) ──► 5. infra.yml
-                              │
+1. Entra app (manual) ──► 2. global/ (one command, Owner) ──► 3. GitHub envs (manual) ──► 4. infra.yml (automatic)
+                               │
           bootstrap/ is NOT in this chain (legacy, dev/stg only; if ever used: after 2, before dev/stg)
 ```
 
 | # | Step | Run by | Needs | Why it comes here |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | **Entra app `github-terraform-infra`**: federated credential + Graph `Application.ReadWrite.OwnedBy` (admin consent) | you (Entra admin) | nothing | `global/` grants its service principal access to the state container, so it must exist first. |
-| 2 | **`global/`**: `terraform apply` ([Step 1](#step-1-remote-state-storage-once-human)) | you (`az login`, Owner) | step 1 (its object ID is in `global/terraform.tfvars`) | Creates `tfstate-rg / tfstateouf2a8 / tfstate`. Every other layer stores its state there, so nothing can `terraform init` before it. Wait a few minutes for the blob roles to propagate. |
-| 3 | **Resource providers, resource group, RG roles** for `github-terraform-infra` | you (Owner) | step 1 | The roles are scoped to the resource group, so it must exist before you assign them. |
-| 4 | **GitHub environments**: infra repo `production` (variables + `TF_VAR_GITHUB_TOKEN`), app repo `production` | you (repo admin) | steps 1 and 3 (client ID, RG name) | `infra.yml` reads them, and Terraform writes into the app repo environment. |
-| 5 | **`infra.yml`**: push to `main` (plan), then *Run workflow* with **apply** | GitHub Actions | steps 1-4 | `init` needs step 2, `plan` needs step 3, and the GitHub provider needs step 4. |
+| 1 | **Entra app `github-terraform-infra`**: federated credential + Graph `Application.ReadWrite.OwnedBy` (admin consent) | you (Entra admin) | nothing | `global/` assigns roles to its service principal, so it must exist first. |
+| 2 | **`global/`**: `terraform apply` ([Step 1](#step-1-remote-state-storage-once-human)) | you (`az login`, Owner) | step 1 (its object ID is in `global/terraform.tfvars`) | Creates the state storage, the production resource group, and every Azure role the pipeline needs. Nothing can `terraform init` before it. |
+| 3 | **GitHub environments**: infra repo `production` (variables + `TF_VAR_GITHUB_TOKEN`), app repo `production` | you (repo admin) | step 1 (client ID) | `infra.yml` reads them, and Terraform writes into the app repo environment. |
+| 4 | **`infra.yml`**: push to `main` (plan), then *Run workflow* with **apply** | GitHub Actions | steps 1-3 | Everything else is automated, including the app repo's login subject. |
+
+What stays manual, and why: step 1 (an identity can't create its own login), step 2 (granting the pipeline its roles needs Owner, which no pipeline identity may hold), and step 3 (repo/environment settings and the token).
 
 Details per step:
 
-1. **Entra app** federated credential (the Graph permission is set under *API permissions* → *Grant admin consent*):
+1. **Entra app** federated credential. Use the subject format GitHub sends for this repo; this account uses the ID-based format (portal: *GitHub Actions deploying Azure resources*, entity **Environment** = `production`):
    ```bash
    az ad app federated-credential create --id <infra-app-client-id> --parameters '{
      "name": "infra-production",
      "issuer": "https://token.actions.githubusercontent.com",
-     "subject": "repo:<owner>/<infra-repo>:environment:production",
+     "subject": "repo:<owner>@<owner-id>/<infra-repo>@<repo-id>:environment:production",
      "audiences": ["api://AzureADTokenExchange"] }'
    ```
-2. **global/**: `cd global && terraform init && terraform apply`. It grants `Storage Blob Data Contributor` on the `tfstate` container to `github-terraform-infra`, and on the account to you.
-3. **Resource providers** registered on the subscription: `Microsoft.ContainerService`, `Microsoft.ContainerRegistry`, `Microsoft.Network`, `Microsoft.Compute`, `Microsoft.Storage`. The provider sets `resource_provider_registrations = "none"`, so Terraform will not register them. Then create the **resource group** (`RESOURCE_GROUP_NAME`) and give `github-terraform-infra` these roles on it (never Owner, User Access Administrator, or subscription-scope Contributor):
-   - `Contributor`.
-   - `Role Based Access Control Administrator`, **limited to AcrPush and AcrPull**:
-     ```bash
-     az role assignment create --assignee <infra-app-client-id> --scope <rg-id> \
-       --role "Role Based Access Control Administrator" --condition-version 2.0 \
-       --condition "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {8311e382-0749-4cb8-b61a-304f252e45ec, 7f951dda-4ed3-4680-a7ca-43fe172d538d})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {8311e382-0749-4cb8-b61a-304f252e45ec, 7f951dda-4ed3-4680-a7ca-43fe172d538d}))"
-     ```
-4. **Infra repo `production` environment**: the variables and the `TF_VAR_GITHUB_TOKEN` secret from the [inputs table](#inputs). The token is fine-grained, limited to the app repo, with **Variables** and **Environments** read/write. Give it an expiry date and a reminder to renew it. **App repo `production` environment**: create it empty (Terraform only writes variables into it). App workflow jobs must declare `environment: production`.
-5. **infra.yml**: see [Running it](#running-it).
+   Set the Graph permission under *API permissions*, then *Grant admin consent*.
+2. **global/**: check `global/terraform.tfvars`, where `production_resource_group_name` **must equal** `RESOURCE_GROUP_NAME`. Then:
+   ```bash
+   cd global && terraform init && terraform plan && terraform apply
+   ```
+   This creates:
+   - **state storage** `tfstate-rg / tfstateouf2a8 / tfstate`, with `Storage Blob Data Contributor` for you (account) and `github-terraform-infra` (container);
+   - the **production resource group**;
+   - **`github-terraform-infra` roles on that resource group**: `Contributor`, and `Role Based Access Control Administrator` limited to AcrPush/AcrPull. No subscription-scope roles are assigned.
+
+   The state account and the production resource group have `prevent_destroy`. Wait about 5 minutes for the roles to propagate before the first pipeline run. Resource providers must already be registered (the production root sets `resource_provider_registrations = "none"`).
+3. **Infra repo `production` environment**: the variables and the `TF_VAR_GITHUB_TOKEN` secret from the [inputs table](#inputs). The token is fine-grained, limited to the app repo, with **Variables** and **Environments** read/write. Give it an expiry date and a reminder to renew it. **App repo `production` environment**: create it empty (Terraform only writes variables into it). App workflow jobs must declare `environment: production`.
+4. **infra.yml**: see [Running it](#running-it).
 
 ### Running it
 
