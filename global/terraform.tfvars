@@ -2,7 +2,7 @@
 # State for this layer stays local (global/terraform.tfstate, git-ignored): keep it safe.
 
 # ---- State storage --------------------------------------------------------
-resource_group_name = "tfstate-rg"
+resource_group_name = "rg-portfolio-prod"
 location            = "East US"
 container_name      = "tfstate"
 
