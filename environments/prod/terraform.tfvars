@@ -33,8 +33,8 @@ subnets = {
 # storage_container_name           = "prod-data"
 
 # Azure Container Registry (acr_name: TF_VAR_acr_name)
-acr_sku           = "Premium"
-acr_admin_enabled = false # OIDC/AcrPull are used; no shared admin credential needed
+acr_sku           = "Basic" # smallest tier (10 GB); Standard/Premium only add storage and throughput
+acr_admin_enabled = false   # OIDC/AcrPull are used; no shared admin credential needed
 
 # [DISABLED - not needed for AKS + Argo CD]
 # Virtual Machine
@@ -47,13 +47,17 @@ acr_admin_enabled = false # OIDC/AcrPull are used; no shared admin credential ne
 # vm_os_disk_size_gb  = 64
 
 # AKS Cluster (aks_name: TF_VAR_aks_name)
-aks_dns_prefix            = "aks-app-prod"
-aks_kubernetes_version    = "1.35.9"
-aks_system_node_count     = 3
-aks_system_vm_size        = "Standard_D4as_v4"
-aks_enable_user_node_pool = true
-aks_user_node_count       = 3
-aks_user_vm_size          = "Standard_D4as_v4"
+aks_dns_prefix         = "aks-app-prod"
+aks_kubernetes_version = "1.35.9"
+# Smallest size this subscription accepts in eastus (validated 2026-12-03):
+# 1 node x 2 vCPU / 4 GB, workloads run on the system pool, 64 GB OS disk.
+# Quota there is 10 vCPUs; D4as_v4 3+3 (24 vCPUs) was rejected, B-series not allowed for AKS.
+aks_system_node_count     = 1
+aks_system_vm_size        = "Standard_D2als_v6"
+aks_os_disk_size_gb       = 64
+aks_enable_user_node_pool = false
+aks_user_node_count       = 1 # used only if the user pool is enabled
+aks_user_vm_size          = "Standard_D2als_v6"
 aks_service_cidr          = "10.250.0.0/16"
 aks_dns_service_ip        = "10.250.0.10"
 
