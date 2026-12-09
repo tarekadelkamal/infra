@@ -13,10 +13,11 @@ The repo is split into **layers**, each with its own state file and lifecycle:
 
 | Layer | Folder | Creates | State | Run by |
 | :--- | :--- | :--- | :--- | :--- |
-| 0. Global | `global/` | State storage `rg-portfolio-prod / tfstateouf2a8 / tfstate` + blob data access | local (`global/terraform.tfstate`) | a human, once |
-| 1. Bootstrap (legacy, dev/stg only) | `bootstrap/` | CI/CD managed identities (GitHub OIDC) + RBAC | `terraform.bootstrap.tfstate` | a subscription Owner, locally (no workflow) |
-| 2. Environments | `environments/{dev,stg}/` | RG, VNet, ACR, AKS, Argo CD | `terraform.<env>.tfstate` | infra workflow (per-environment identity) |
-| 2. Production | `environments/prod/` | VNet, ACR, AKS, Argo CD, app publisher identity, app repo variables (RG is read, not managed) | `tfstateouf2a8`, key `infra/terraform.tfstate` | `.github/workflows/infra.yml` as `github-terraform-infra` (see [Production pipeline](#production-pipeline-environmentsprod)) |
+| 0. Global | `global/` | State storage `rg-portfolio-prod / tfstateouf2a8 / tfstate` + blob data access; the dev and production resource groups and the pipeline roles on them | local (`global/terraform.tfstate`) | a human, once |
+| 1. Dev | `environments/dev/` | VNet, ACR, AKS, Argo CD, app publisher identity, app repo variables (RG is read, not managed) | `tfstateouf2a8`, key `infra/terraform.dev.tfstate` | a dev workflow (not created yet), or locally (see [Dev environment](#dev-environment-environmentsdev)) |
+| 1. Production | `environments/prod/` | VNet, ACR, AKS, Argo CD, app publisher identity, app repo variables (RG is read, not managed) | `tfstateouf2a8`, key `infra/terraform.tfstate` | `.github/workflows/infra.yml` as `github-terraform-infra` (see [Production pipeline](#production-pipeline-environmentsprod)) |
+
+`environments/dev` and `environments/prod` run the **same code**: `main.tf`, `provider.tf`, `outputs.tf` and `variables.tf` are identical (except the default app repo environment, `dev` / `production`). They differ only in `backend.tf` (state key), `terraform.tfvars` (names, CIDRs, sizing) and the GitHub environment their inputs come from.
 
 ---
 
@@ -42,54 +43,49 @@ The repo is split into **layers**, each with its own state file and lifecycle:
 infra/
 ├── .github/workflows/
 │   └── infra.yml             # Production pipeline (environments/prod): fmt, validate, plan; apply on demand
-├── global/                   # Remote state backend (RG + Storage + container)
-├── bootstrap/                # CI/CD identities: managed identities + federated credentials + RBAC
+├── global/                   # State storage + dev/prod resource groups + pipeline roles
 ├── modules/                  # Reusable child modules
-│   ├── resource-group/       # Azure Resource Group                         (used)
-│   ├── github-oidc-identity/ # Managed identity + GitHub federated creds + roles (used by bootstrap)
-│   ├── network/              # VNet, subnets, NSG                           (used)
-│   ├── acr/                  # Azure Container Registry                     (used)
-│   ├── aks/                  # AKS cluster & node pools                     (used)
-│   ├── argocd/               # Argo CD Helm install + bootstrap Application (used)
-│   ├── storage/              # Storage account          (kept, not used - disabled in environments)
-│   ├── virtual-machine/      # Linux VM                 (kept, not used - disabled in environments)
-│   ├── key-vault/            # Placeholder              (not used)
-│   └── global/               # Duplicate of global/     (not used)
+│   ├── network/              # VNet, subnets, NSG
+│   ├── acr/                  # Azure Container Registry
+│   ├── aks/                  # AKS cluster & node pools
+│   └── argocd/               # Argo CD Helm install + bootstrap Application
 └── environments/
-    ├── dev/                  # state key: terraform.dev.tfstate
-    ├── stg/                  # state key: terraform.stg.tfstate
-    └── prod/                 # production: state key infra/terraform.tfstate (tfstateouf2a8)
+    ├── dev/                  # same code as prod; state key infra/terraform.dev.tfstate
+    └── prod/                 # state key infra/terraform.tfstate
 ```
 
-> **Disabled components**: the Virtual Machine, workload Storage Account, the `vm`/`app` subnets and the SSH NSG rule are **commented out** in every environment (`main.tf`, `variables.tf`, `outputs.tf`, `terraform.tfvars`) because the AKS + Argo CD deployment does not need them. Uncomment them to bring them back.
+> **Removed** (in git history): the Virtual Machine, workload Storage Account, `vm`/`app` subnets and SSH NSG rule (the AKS + Argo CD deployment does not need them), the `stg` environment, and the legacy `bootstrap/` layer with its `resource-group` / `github-oidc-identity` modules (dev now uses the same identity setup as production).
 
 ---
 
 ## Resources Deployed in Each Environment
 
-1. **Resource Group** (`modules/resource-group`): `rg-app-dev`, `rg-app-stg`, `rg-app-prod`.
+1. **Resource Group**: `rg-app-dev`, `rg-app-prod`. Both are created by `global/` and only read by the environment.
 2. **Network** (`modules/network`): VNet + `aks` subnet + NSG (inbound HTTP 80 / HTTPS 443 so the app can be reached through the AKS load balancer).
-3. **Azure Container Registry** (`modules/acr`): `Basic` (dev), `Standard` (stg), `Premium` (prod). Admin user disabled; access is identity-based only.
-4. **AKS** (`modules/aks`): Azure CNI cluster in the `aks` subnet, system node pool (+ user pool in prod), auto-upgrade.
+3. **Azure Container Registry** (`modules/acr`): `Basic` in dev and prod. Admin user disabled; access is identity-based only.
+4. **AKS** (`modules/aks`): Azure CNI cluster in the `aks` subnet, system node pool (optional user pool, off by default), auto-upgrade.
 5. **AcrPull role**: AKS kubelet identity → ACR, so pods can pull images without secrets.
-6. **AcrPush role**: the app repo's identity for this environment (read from the bootstrap state) → ACR. Extra principals can be added with `acr_push_principal_ids`.
-7. **Argo CD** (`modules/argocd`): installed with the official `argo-cd` Helm chart in namespace `argocd`. If `argocd_app_repo_url` is set, an Argo CD `Application` (via the `argocd-apps` chart) is created with automated sync, prune and self-heal.
+6. **App publisher identity**: an Entra app (`github-app-publisher-dev` / `github-app-publisher`) with a federated credential for the app repo's `dev` / `production` environment, and `AcrPush` on the ACR. Extra principals can be added with `acr_push_principal_ids`.
+7. **App repo variables**: the identifiers the app workflow needs, written into the app repo's `dev` / `production` environment.
+8. **Argo CD** (`modules/argocd`): installed with the official `argo-cd` Helm chart in namespace `argocd`. If `argocd_app_repo_url` is set, an Argo CD `Application` (via the `argocd-apps` chart) is created with automated sync, prune and self-heal.
 
 ---
 
 ## Environment Comparison Matrix
 
-| Configuration | DEV | STG | PROD |
-| :--- | :--- | :--- | :--- |
-| **Resource Group** | `rg-app-dev` | `rg-app-stg` | `rg-app-prod` |
-| **VNet CIDR** | `10.10.0.0/16` | `10.20.0.0/16` | `10.30.0.0/16` |
-| **AKS Subnet** | `10.10.3.0/24` | `10.20.3.0/24` | `10.30.3.0/24` |
-| **Container Registry** | `Basic` | `Standard` | `Premium` |
-| **AKS System Nodes** | 1 × `Standard_D2as_v4` | 2 × `Standard_D2as_v4` | 3 × `Standard_D4as_v4` |
-| **AKS User Pool** | Disabled | Disabled | 3 × `Standard_D4as_v4` |
-| **AKS Service CIDR** | `10.100.0.0/16` | `10.200.0.0/16` | `10.250.0.0/16` |
-| **Argo CD** | Enabled | Enabled | Enabled |
-| **State File Key** | `terraform.dev.tfstate` | `terraform.stg.tfstate` | `infra/terraform.tfstate` (`tfstateouf2a8`) |
+| Configuration | DEV | PROD |
+| :--- | :--- | :--- |
+| **Resource Group** | `rg-app-dev` | `rg-app-prod` |
+| **VNet CIDR** | `10.10.0.0/16` | `10.30.0.0/16` |
+| **AKS Subnet** | `10.10.3.0/24` | `10.30.3.0/24` |
+| **Container Registry** | `Basic` | `Basic` |
+| **AKS System Nodes** | 1 × `Standard_D2as_v4` (128 GB OS disk) | 1 × `Standard_D2als_v6` (64 GB OS disk) |
+| **AKS User Pool** | Disabled | Disabled |
+| **AKS Service CIDR** | `10.100.0.0/16` | `10.250.0.0/16` |
+| **Argo CD** | Enabled | Enabled |
+| **App publisher** | `github-app-publisher-dev` | `github-app-publisher` |
+| **GitHub environment** (infra inputs, app repo variables) | `dev` | `production` |
+| **State File Key** (`tfstateouf2a8`) | `infra/terraform.dev.tfstate` | `infra/terraform.tfstate` |
 
 ---
 
@@ -123,91 +119,63 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443   # https://localhost:
 
 ---
 
-## CI/CD Identities (Bootstrap Layer)
+## CI/CD Identities
 
-`bootstrap/` creates **user-assigned managed identities** with **GitHub federated credentials**. GitHub exchanges its OIDC token for an Azure token, so no client secret exists anywhere.
+GitHub exchanges its OIDC token for an Azure token, so no client secret exists anywhere.
 
-| Identity | Who can log in (OIDC subject) | Roles | Used for |
+| Identity | Created by | Who can log in (OIDC subject) | Roles |
 | :--- | :--- | :--- | :--- |
-| `id-gh-bootstrap` | infra repo, `ref:refs/heads/main` and `environment:bootstrap` | `Contributor` on `rg-cicd-identities`; `RBAC Administrator` on the subscription, **limited** to assigning Contributor / RBAC Administrator / Storage Blob Data Contributor; `Storage Blob Data Contributor` on the tfstate container | nothing (the bootstrap workflow was removed) |
-| `id-gh-infra-<env>` | infra repo, `environment:<env>` | `Contributor` on the subscription; `RBAC Administrator` **limited** to `AcrPull` / `AcrPush`; `Storage Blob Data Contributor` on the tfstate container | infra workflow → `environments/<env>` |
-| `id-gh-app-<env>` | app repo, `environment:<env>` | `AcrPush` on the `<env>` ACR (granted by `environments/<env>`) | app workflow → `docker push` |
+| `github-terraform-infra` (infra pipeline) | you, manually (Entra app) | infra repo, `environment:production` (and `environment:dev` once the dev workflow exists) | set by `global/`: `Contributor` + `RBAC Administrator` **limited** to `AcrPull` / `AcrPush` on each environment's resource group; `Storage Blob Data Contributor` on the tfstate container |
+| `github-app-publisher` / `github-app-publisher-dev` (app pipeline) | `environments/prod` / `environments/dev` | app repo, `environment:production` / `environment:dev` | `AcrPush` on that environment's ACR |
 
-The role limits use Azure ABAC conditions (`bootstrap/templates/rbac-condition.tftpl`), so no pipeline identity can grant itself `Owner`.
+The dev pipeline uses `github-terraform-infra` unless `global/` sets `dev_pipeline_principal_object_id` to a separate identity. A separate one keeps dev runs from holding roles on production.
+
+The role limits use an Azure ABAC condition (`global/templates/rbac-condition.tftpl`), so no pipeline identity can grant itself `Owner`.
 
 All backends use **Entra ID auth** (`use_azuread_auth = true`): no storage account keys are used. Anyone running Terraform locally needs `Storage Blob Data Contributor` on the state storage account. `global/` grants it to whoever applies it and to `state_data_contributor_object_ids`.
-
-### GitHub workflows
-
-Every workflow that logs in to Azure needs:
-```yaml
-permissions:
-  id-token: write
-  contents: read
-env:
-  ARM_USE_OIDC: "true"
-  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}           # environment variable (per env)
-  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-```
-Jobs of the **infra** and **app** workflows must declare `environment: dev|stg|prod`. That is what the federated credential matches, and it also selects that environment's `AZURE_CLIENT_ID`.
-
-`terraform output github_configuration` (in `bootstrap/`) prints every variable to create in both repos.
 
 ---
 
 ## Deployment Workflow
 
-Order: **global → (bootstrap, dev/stg only) → environments**. `global/` always comes first, because every other layer keeps its state in the storage it creates. For production, follow [Setup order](#setup-order-one-time-in-this-order); it does not use bootstrap.
+Order: **global → environments**. `global/` always comes first, because the environments keep their state in the storage it creates and read the resource groups it creates. For production, follow [Setup order](#setup-order-one-time-in-this-order).
 
 ### Step 1: Remote state storage (once, human)
 ```bash
+az login
+export ARM_SUBSCRIPTION_ID=<subscription-id>   # no subscription is hardcoded in the repo
 cd global
 terraform init
 terraform apply
 ```
-`global/terraform.tfvars` sets the exact names (`rg-portfolio-prod` / `tfstateouf2a8` / `tfstate`) that `environments/prod/backend.tf` expects. The apply grants `Storage Blob Data Contributor`, which `use_azuread_auth` requires:
+`global/terraform.tfvars` sets the exact names (`rg-portfolio-prod` / `tfstateouf2a8` / `tfstate`) that both `environments/*/backend.tf` files expect. The apply grants `Storage Blob Data Contributor`, which `use_azuread_auth` requires:
 - to **you** (the `az login` identity) and `state_data_contributor_object_ids`, on the storage account;
 - to `pipeline_principal_object_id` (the `github-terraform-infra` service principal) and `state_container_data_contributor_object_ids`, on the `tfstate` container only.
 
-The same apply also creates the **production resource group** (`production_resource_group_name`, which must equal `RESOURCE_GROUP_NAME`). On that group it gives `github-terraform-infra` `Contributor` plus `Role Based Access Control Administrator` limited to AcrPush/AcrPull (condition in `global/templates/rbac-condition.tftpl`). See [Setup order](#setup-order-one-time-in-this-order).
+The same apply also creates the **production and dev resource groups** (`production_resource_group_name` / `dev_resource_group_name`, which must equal `RESOURCE_GROUP_NAME` in the matching GitHub environment). On each group it gives the pipeline identity `Contributor` plus `Role Based Access Control Administrator` limited to AcrPush/AcrPull (condition in `global/templates/rbac-condition.tftpl`). See [Setup order](#setup-order-one-time-in-this-order).
 
 Wait a few minutes for the roles to take effect before running `terraform init` in the next layer. The state of this layer is local (`global/terraform.tfstate`, git-ignored). Keep it safe, because it's the only record of what `global/` created.
 
-If you leave `storage_account_name` unset, the name becomes `tfstate` + a random suffix. You then have to copy `terraform output storage_account_name` into every `backend.tf` (and the `bootstrap_state` blocks of dev/stg).
+### Step 2: Deploy an environment (infra workflow, or locally)
 
-### Step 2: Bootstrap identities (legacy: dev/stg only, human, subscription Owner)
-
-> **Production does not use this layer** (see [Production pipeline](#production-pipeline-environmentsprod)). It grants subscription-scope `Contributor` and `RBAC Administrator`, which the production setup forbids. There is no workflow for it any more. Run it only if you need the dev/stg identities.
-
+Production runs in `.github/workflows/infra.yml` (see [Production pipeline](#production-pipeline-environmentsprod)). Dev has no workflow yet (see [Dev environment](#dev-environment-environmentsdev)). Locally, for either one:
 ```bash
-cd bootstrap
-# set github_owner / infra_repo_name / app_repo_name in terraform.tfvars
-terraform init
-terraform apply
-terraform output github_configuration
-```
-In GitHub:
-- **infra repo**: repository variables `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `BOOTSTRAP_AZURE_CLIENT_ID`; environments `bootstrap` (required reviewers), `dev`, `stg`, `prod`, each with an `AZURE_CLIENT_ID` variable.
-- **app repo**: repository variables `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; environments `dev`, `stg`, `prod`, each with an `AZURE_CLIENT_ID` variable.
-
-Changes under `bootstrap/` are applied locally by a subscription Owner (`terraform plan`, review, `terraform apply`). No pipeline applies them.
-
-### Step 3: Deploy an Environment (infra workflow, or locally)
-```bash
-cd environments/dev      # or stg / prod
-terraform init
+az login
+export ARM_SUBSCRIPTION_ID=<subscription-id>
+cd environments/dev      # or prod
+# export the TF_VAR_* inputs listed in terraform.tfvars.example (never write the token to a file)
+terraform init -reconfigure
 terraform plan
 terraform apply
 ```
 
-A single `apply` creates AKS, grants `AcrPull` (AKS) and `AcrPush` (app identity from the bootstrap state), then installs Argo CD with the `helm` provider, which uses the new cluster's credentials.
+A single `apply` creates the VNet, ACR and AKS, grants `AcrPull` (AKS kubelet), creates the app publisher identity with `AcrPush`, writes the identifiers into the app repo's environment, then installs Argo CD with the `helm` provider, which uses the new cluster's credentials.
 
 ---
 
 ## Production pipeline (`environments/prod`)
 
-Production does **not** use the bootstrap layer. It runs in `.github/workflows/infra.yml` as the manually created Entra app `github-terraform-infra`, which logs in with GitHub OIDC from the infra repo's `production` environment.
+Production runs in `.github/workflows/infra.yml` as the manually created Entra app `github-terraform-infra`, which logs in with GitHub OIDC from the infra repo's `production` environment.
 
 | Managed by Terraform | Read only (created manually) |
 | :--- | :--- |
@@ -237,7 +205,7 @@ Set these in the **infra repo → Settings → Environments → `production`**. 
 
 - The owner is `OWNER_GITHUB` because GitHub variable names cannot start with `GITHUB_`.
 - **Do not add these to `terraform.tfvars`**: `terraform.tfvars` overrides `TF_VAR_*`. `terraform.tfvars.example` documents them and is never loaded.
-- Sizing (SKUs, node counts, CIDRs) and `subscription_id` stay in `terraform.tfvars`. Keep `subscription_id` equal to `ARM_SUBSCRIPTION_ID`.
+- Sizing (SKUs, node counts, CIDRs) stays in `terraform.tfvars`. The subscription comes only from `ARM_SUBSCRIPTION_ID`; no subscription ID is stored in the repo.
 - `github_token` is an ephemeral variable: it is never written to the plan file or state.
 
 Terraform writes these variables to the **app repo's `production` environment**: `AZURE_CLIENT_ID` (github-app-publisher), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACR_LOGIN_SERVER`, `ACR_NAME`, `IMAGE_REPOSITORY`, `AKS_CLUSTER_NAME`, `AKS_RESOURCE_GROUP`, `AKS_NAMESPACE`.
@@ -246,14 +214,12 @@ Terraform writes these variables to the **app repo's `production` environment**:
 
 ```text
 1. Entra app (manual) ──► 2. global/ (one command, Owner) ──► 3. GitHub envs (manual) ──► 4. infra.yml (automatic)
-                               │
-          bootstrap/ is NOT in this chain (legacy, dev/stg only; if ever used: after 2, before dev/stg)
 ```
 
 | # | Step | Run by | Needs | Why it comes here |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | **Entra app `github-terraform-infra`**: federated credential + Graph `Application.ReadWrite.OwnedBy` (admin consent) | you (Entra admin) | nothing | `global/` assigns roles to its service principal, so it must exist first. |
-| 2 | **`global/`**: `terraform apply` ([Step 1](#step-1-remote-state-storage-once-human)) | you (`az login`, Owner) | step 1 (its object ID is in `global/terraform.tfvars`) | Creates the state storage, the production resource group, and every Azure role the pipeline needs. Nothing can `terraform init` before it. |
+| 2 | **`global/`**: `terraform apply` ([Step 1](#step-1-remote-state-storage-once-human)) | you (`az login`, Owner) | step 1 (its object ID is in `global/terraform.tfvars`) | Creates the state storage, the production and dev resource groups, and every Azure role the pipeline needs. Nothing can `terraform init` before it. |
 | 3 | **GitHub environments**: infra repo `production` (variables + `TF_VAR_GITHUB_TOKEN`), app repo `production` | you (repo admin) | step 1 (client ID) | `infra.yml` reads them, and Terraform writes into the app repo environment. |
 | 4 | **`infra.yml`**: push to `main` (plan), then *Run workflow* with **apply** | GitHub Actions | steps 1-3 | Everything else is automated, including the app repo's login subject. |
 
@@ -270,16 +236,17 @@ Details per step:
      "audiences": ["api://AzureADTokenExchange"] }'
    ```
    Set the Graph permission under *API permissions*, then *Grant admin consent*.
-2. **global/**: check `global/terraform.tfvars`, where `production_resource_group_name` **must equal** `RESOURCE_GROUP_NAME`. Then:
+2. **global/**: check `global/terraform.tfvars`, where `production_resource_group_name` / `dev_resource_group_name` **must equal** `RESOURCE_GROUP_NAME` in the `production` / `dev` GitHub environment. Then:
    ```bash
+   export ARM_SUBSCRIPTION_ID=<subscription-id>
    cd global && terraform init && terraform plan && terraform apply
    ```
    This creates:
-   - **state storage** `rg-portfolio-prod / tfstateouf2a8 / tfstate`, with `Storage Blob Data Contributor` for you (account) and `github-terraform-infra` (container);
-   - the **production resource group**;
-   - **`github-terraform-infra` roles on that resource group**: `Contributor`, and `Role Based Access Control Administrator` limited to AcrPush/AcrPull. No subscription-scope roles are assigned.
+   - **state storage** `rg-portfolio-prod / tfstateouf2a8 / tfstate`, with `Storage Blob Data Contributor` for you (account) and the pipeline identities (container);
+   - the **production and dev resource groups**;
+   - **pipeline roles on each resource group**: `Contributor`, and `Role Based Access Control Administrator` limited to AcrPush/AcrPull. No subscription-scope roles are assigned.
 
-   The state account and the production resource group have `prevent_destroy`. Wait about 5 minutes for the roles to propagate before the first pipeline run. Resource providers must already be registered (the production root sets `resource_provider_registrations = "none"`).
+   The state account and both resource groups have `prevent_destroy`. Wait about 5 minutes for the roles to propagate before the first pipeline run. Resource providers must already be registered (the production root sets `resource_provider_registrations = "none"`).
 3. **Infra repo `production` environment**: the variables and the `TF_VAR_GITHUB_TOKEN` secret from the [inputs table](#inputs). The token is fine-grained, limited to the app repo, with **Variables** and **Environments** read/write. Give it an expiry date and a reminder to renew it. **App repo `production` environment**: create it empty (Terraform only writes variables into it). App workflow jobs must declare `environment: production`.
 4. **infra.yml**: see [Running it](#running-it).
 
@@ -287,7 +254,7 @@ Details per step:
 
 - **Push to `main`** (changes under `environments/prod/`, `modules/`, or the workflow): fmt check, init, validate, plan. The plan appears in the run summary and as the `tfplan-production-<run id>` artifact (readable text, sensitive values redacted).
 - **Apply**: Actions → *infra* → *Run workflow* on `main` with **apply** checked. That run applies the saved plan it just created, which is shown in its summary. Add required reviewers to the `production` environment if you want a second person to approve the run.
-- **Locally**: `az login`, export the `TF_VAR_*` values, then `terraform init -reconfigure` (the backend moved) and `terraform plan`.
+- **Locally**: `az login`, export `ARM_SUBSCRIPTION_ID` and the `TF_VAR_*` values, then `terraform init -reconfigure` (the backend moved) and `terraform plan`.
 
 ### Destroying production
 
@@ -315,3 +282,27 @@ Destroy is irreversible. Add **required reviewers** to the infra repo's `product
 | `AuthorizationPermissionMismatch` (403) during `terraform init` or state lock | The identity has no data-plane access to the state container. `Contributor`/`Owner` do not grant blob data access. | Assign `Storage Blob Data Contributor` on the `tfstate` container to `github-terraform-infra` (and to yourself for local runs). Wait up to ~10 minutes for it to propagate. Keep `use_azuread_auth = true`. |
 | `AuthorizationFailed ... Microsoft.Authorization/roleAssignments/write` mentioning a **condition** | Terraform tried to assign a role the RBAC condition does not allow (anything other than AcrPush/AcrPull), or outside the resource group. | Expected guardrail. Do **not** widen the condition. Have an Owner assign that role manually, or remove the assignment from the code. Deletes are checked too, so destroying a non-ACR role assignment also fails. |
 | `403 Resource not accessible by personal access token` or `401 Bad credentials` from the GitHub provider | `TF_VAR_GITHUB_TOKEN` has expired, doesn't include the app repo, lacks **Environments** / **Variables** write, or is waiting for org approval. A `404` usually means the app repo or its `production` environment doesn't exist, or `OWNER_GITHUB`/`APP_REPO_NAME` is wrong. | Regenerate the fine-grained token with the permissions above, update the `TF_VAR_GITHUB_TOKEN` secret, and re-run. |
+
+---
+
+## Dev environment (`environments/dev`)
+
+Dev runs the same code as production (see [Layers](#reusable-infrastructure-as-code-with-terraform-on-azure-acr--aks--argo-cd)). Only the values differ:
+
+| | Dev | Production |
+| :--- | :--- | :--- |
+| Resource group (created by `global/`) | `rg-app-dev` | `rg-app-prod` |
+| State key in `tfstateouf2a8` | `infra/terraform.dev.tfstate` | `infra/terraform.tfstate` |
+| App publisher (`app_publisher_name` in tfvars) | `github-app-publisher-dev` | `github-app-publisher` |
+| Infra repo environment (inputs) | `dev` | `production` |
+| App repo environment (receives the variables) | `dev` (`app_environment_name` default) | `production` |
+| Names, CIDRs, sizing | `environments/dev/terraform.tfvars` | `environments/prod/terraform.tfvars` |
+
+There is **no dev workflow yet**. To run dev in CI:
+
+1. **global/**: apply it (creates `rg-app-dev` and the pipeline roles on it). To give dev its own pipeline identity, set `dev_pipeline_principal_object_id` first.
+2. **Entra**: add a federated credential for `...:environment:dev` to `github-terraform-infra` (or to the dev identity), like step 1 of the [production setup](#setup-order-one-time-in-this-order).
+3. **Infra repo `dev` environment**: the same variables as the [production inputs](#inputs), with dev values (`RESOURCE_GROUP_NAME=rg-app-dev`, `ACR_NAME=acrappdev2026`, `AKS_NAME=aks-app-dev`, ...; see `environments/dev/terraform.tfvars.example`), plus the `TF_VAR_GITHUB_TOKEN` secret. **App repo `dev` environment**: create it empty.
+4. **Workflow**: a copy of `infra.yml` with `environment: dev`, `working-directory: environments/dev`, trigger paths `environments/dev/**`, its own concurrency group (e.g. `infra-dev`), `TF_VAR_app_environment_name: ${{ vars.APP_ENVIRONMENT_NAME || 'dev' }}`, and its own destroy confirmation text.
+
+Until then, run it locally ([Step 2](#step-2-deploy-an-environment-infra-workflow-or-locally)).

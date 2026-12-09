@@ -1,11 +1,13 @@
 # ==============================================================================
 # GLOBAL: one-time prerequisites, applied locally by a subscription Owner
 #   1. Remote state storage (account + container) for every layer
-#   2. Production resource group (read by environments/prod, never managed there)
-#   3. Roles for the production pipeline identity (github-terraform-infra):
+#   2. Production and dev resource groups (read by environments/prod and
+#      environments/dev, never managed there)
+#   3. Roles for the pipeline identities (production: github-terraform-infra;
+#      dev: the same one unless dev_pipeline_principal_object_id is set):
 #        - Storage Blob Data Contributor on the state container
-#        - Contributor on the production resource group
-#        - RBAC Administrator on the production resource group, limited to
+#        - Contributor on its resource group
+#        - RBAC Administrator on its resource group, limited to
 #          assigning/removing AcrPush and AcrPull
 # After this apply, .github/workflows/infra.yml runs end to end.
 # ==============================================================================
@@ -20,12 +22,9 @@ locals {
   pipeline_rbac_condition = trimspace(templatefile("${path.module}/templates/rbac-condition.tftpl", {
     role_ids = [local.role_ids.acr_push, local.role_ids.acr_pull]
   }))
-}
 
-resource "random_string" "suffix" {
-  length  = 6
-  special = false
-  upper   = false
+  # Dev pipeline identity: its own principal if given, otherwise the production one
+  dev_pipeline_principal_object_id = coalesce(var.dev_pipeline_principal_object_id, var.pipeline_principal_object_id)
 }
 
 resource "azurerm_resource_group" "tfstate" {
@@ -35,7 +34,7 @@ resource "azurerm_resource_group" "tfstate" {
 }
 
 resource "azurerm_storage_account" "tfstate" {
-  name                            = coalesce(var.storage_account_name, "${var.storage_account_name_prefix}${random_string.suffix.result}")
+  name                            = var.storage_account_name
   resource_group_name             = azurerm_resource_group.tfstate.name
   location                        = azurerm_resource_group.tfstate.location
   account_tier                    = "Standard"
@@ -79,7 +78,10 @@ resource "azurerm_role_assignment" "tfstate_data_contributor" {
 }
 
 resource "azurerm_role_assignment" "tfstate_container_data_contributor" {
-  for_each = toset(concat(var.state_container_data_contributor_object_ids, [var.pipeline_principal_object_id]))
+  for_each = toset(concat(
+    var.state_container_data_contributor_object_ids,
+    [var.pipeline_principal_object_id, local.dev_pipeline_principal_object_id]
+  ))
 
   scope                = azurerm_storage_container.tfstate.resource_manager_id
   role_definition_name = "Storage Blob Data Contributor"
@@ -113,6 +115,37 @@ resource "azurerm_role_assignment" "pipeline_rg_rbac_admin" {
   scope                = azurerm_resource_group.production.id
   role_definition_name = "Role Based Access Control Administrator"
   principal_id         = var.pipeline_principal_object_id
+  principal_type       = "ServicePrincipal"
+  condition            = local.pipeline_rbac_condition
+  condition_version    = "2.0"
+}
+
+# ------------------------------------------------------------------------------
+# Dev resource group + pipeline roles (same as production, resource group scope only)
+# ------------------------------------------------------------------------------
+resource "azurerm_resource_group" "dev" {
+  name     = var.dev_resource_group_name
+  location = var.dev_location
+  tags     = var.dev_tags
+
+  # Contains all dev resources: tear down what is inside with a Terraform
+  # destroy of environments/dev, not by deleting the group.
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "azurerm_role_assignment" "dev_pipeline_rg_contributor" {
+  scope                = azurerm_resource_group.dev.id
+  role_definition_name = "Contributor"
+  principal_id         = local.dev_pipeline_principal_object_id
+  principal_type       = "ServicePrincipal"
+}
+
+resource "azurerm_role_assignment" "dev_pipeline_rg_rbac_admin" {
+  scope                = azurerm_resource_group.dev.id
+  role_definition_name = "Role Based Access Control Administrator"
+  principal_id         = local.dev_pipeline_principal_object_id
   principal_type       = "ServicePrincipal"
   condition            = local.pipeline_rbac_condition
   condition_version    = "2.0"

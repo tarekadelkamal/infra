@@ -10,24 +10,12 @@ variable "location" {
   default     = "East US"
 }
 
-variable "storage_account_name_prefix" {
-  description = "Lowercase alphanumeric prefix for the globally unique storage account name."
-  type        = string
-  default     = "tfstate"
-
-  validation {
-    condition     = can(regex("^[a-z0-9]+$", var.storage_account_name_prefix)) && length(var.storage_account_name_prefix) >= 1 && length(var.storage_account_name_prefix) <= 18
-    error_message = "storage_account_name_prefix must be 1-18 lowercase letters or numbers."
-  }
-}
-
 variable "storage_account_name" {
-  description = "Exact storage account name (e.g. tfstateouf2a8, the name environments/prod/backend.tf expects). Null = prefix + random suffix."
+  description = "Globally unique storage account name for the state (e.g. tfstateouf2a8, the name environments/prod/backend.tf expects)."
   type        = string
-  default     = null
 
   validation {
-    condition     = var.storage_account_name == null || can(regex("^[a-z0-9]{3,24}$", var.storage_account_name))
+    condition     = can(regex("^[a-z0-9]{3,24}$", var.storage_account_name))
     error_message = "storage_account_name must be 3-24 lowercase letters or numbers."
   }
 }
@@ -93,8 +81,36 @@ variable "production_tags" {
   }
 }
 
-variable "subscription_id" {
+#############################
+# Dev prerequisites (same shape as production)
+#############################
+variable "dev_resource_group_name" {
+  description = "Dev resource group. Must equal RESOURCE_GROUP_NAME in the infra repo's dev environment."
   type        = string
-  description = "Azure Subscription ID"
-  default     = "bab79429-6d4a-482f-9cb9-e76d165fd4ae"
+}
+
+variable "dev_location" {
+  description = "Region of the dev resource group."
+  type        = string
+  default     = "East US"
+}
+
+variable "dev_tags" {
+  description = "Tags for the dev resource group."
+  type        = map(string)
+  default = {
+    Environment = "dev"
+    ManagedBy   = "Terraform (global)"
+  }
+}
+
+variable "dev_pipeline_principal_object_id" {
+  description = "Object ID of the service principal the dev workflow logs in as. Null = the production pipeline (pipeline_principal_object_id). A separate principal keeps dev runs from holding roles on production."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.dev_pipeline_principal_object_id == null || can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.dev_pipeline_principal_object_id))
+    error_message = "dev_pipeline_principal_object_id must be a GUID (the service principal's object ID) or null."
+  }
 }

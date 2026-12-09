@@ -1,70 +1,42 @@
-environment     = "dev"
-subscription_id = "bab79429-6d4a-482f-9cb9-e76d165fd4ae"
-
-# Resource Group
-resource_group_name = "rg-app-dev"
-location            = "East US"
+# Subscription: ARM_SUBSCRIPTION_ID (GitHub variable in CI, exported locally).
+# resource_group_name, location, acr_name, aks_name, image_repository,
+# app_namespace, github_owner, app_repo_name, github_token come from the
+# GitHub `dev` environment as TF_VAR_<name> (see terraform.tfvars.example).
+# Do not set them here: terraform.tfvars overrides TF_VAR_ environment variables.
 
 # Network
 vnet_name          = "vnet-app-dev"
 vnet_address_space = ["10.10.0.0/16"]
 nsg_name           = "nsg-app-dev"
-# allowed_ssh_cidr = "0.0.0.0/0"   # [DISABLED] SSH was only for the VM
 
 subnets = {
-  # [DISABLED] vm / app subnets are not used by the AKS + Argo CD deployment
-  # vm = {
-  #   address_prefix = "10.10.1.0/24"
-  # }
-  # app = {
-  #   address_prefix = "10.10.2.0/24"
-  # }
   aks = {
     address_prefix = "10.10.3.0/24"
   }
 }
 
-# [DISABLED - not needed for AKS + Argo CD]
-# Storage Account
-# storage_account_name             = "stappdevtf2026"
-# storage_account_tier             = "Standard"
-# storage_account_replication_type = "LRS"
-# storage_container_name           = "dev-data"
+# Azure Container Registry (acr_name: TF_VAR_acr_name)
+acr_sku           = "Basic" # smallest tier (10 GB)
+acr_admin_enabled = false   # OIDC/AcrPull are used; no shared admin credential needed
 
-# Azure Container Registry
-acr_name          = "acrappdev2026"
-acr_sku           = "Basic"
-acr_admin_enabled = false # OIDC/AcrPull are used; no shared admin credential needed
-
-# [DISABLED - not needed for AKS + Argo CD]
-# Virtual Machine
-# vm_name             = "vm-app-dev"
-# vm_size             = "Standard_D2as_v4"
-# vm_enable_public_ip = true
-# vm_admin_username   = "azureuser"
-# vm_admin_password   = "DevP@ssw0rd2026!"
-# vm_os_disk_type     = "Standard_LRS"
-# vm_os_disk_size_gb  = 30
-
-# AKS Cluster
-aks_cluster_name          = "aks-app-dev"
-aks_dns_prefix            = "aks-app-dev"
-aks_kubernetes_version    = "1.35.9"
+# AKS Cluster (aks_name: TF_VAR_aks_name)
+aks_dns_prefix         = "aks-app-dev"
+aks_kubernetes_version = "1.35.9"
+# 1 node x 2 vCPU, workloads run on the system pool. Unlike prod's Standard_D2als_v6,
+# Standard_D2as_v4 has not been validated against this subscription's eastus quota (10 vCPUs).
 aks_system_node_count     = 1
 aks_system_vm_size        = "Standard_D2as_v4"
+aks_os_disk_size_gb       = 128
 aks_enable_user_node_pool = false
+aks_user_node_count       = 1 # used only if the user pool is enabled
+aks_user_vm_size          = "Standard_D2as_v4"
 aks_service_cidr          = "10.100.0.0/16"
 aks_dns_service_ip        = "10.100.0.10"
 
-# Bootstrap layer: the app identity for this environment gets AcrPush automatically
-bootstrap_state = {
-  resource_group_name  = "tfstate-rg"
-  storage_account_name = "tfstatedj0qlo"
-  container_name       = "tfstate"
-  key                  = "terraform.bootstrap.tfstate"
-}
+# App publisher: Entra app the app repo's `dev` environment logs in as (gets AcrPush)
+app_publisher_name = "github-app-publisher-dev"
 
-# Extra principals that need AcrPush (optional)
+# Extra principals that need AcrPush (optional; the app publisher gets it in main.tf)
 acr_push_principal_ids = []
 
 # Argo CD

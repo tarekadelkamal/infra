@@ -1,0 +1,25 @@
+# DOCUMENTATION ONLY: Terraform does not load this file.
+#
+# In CI these values come from the infra repo's `dev` GitHub environment
+# and reach Terraform as TF_VAR_<name> (same inputs as .github/workflows/infra.yml
+# passes for production). Locally, export them the same way, plus the subscription, for example:
+#   export ARM_SUBSCRIPTION_ID=<subscription-id>   # GitHub variable ARM_SUBSCRIPTION_ID in CI
+#   export TF_VAR_resource_group_name=rg-app-dev
+#   export TF_VAR_github_token=...   # never write the token to a file
+#
+# Do not copy these into terraform.tfvars: terraform.tfvars overrides TF_VAR_*.
+
+resource_group_name = "rg-app-dev"    # RESOURCE_GROUP_NAME (created by global/, must already exist)
+location            = "East US"       # LOCATION
+acr_name            = "acrappdev2026" # ACR_NAME (globally unique, 5-50 alphanumerics)
+aks_name            = "aks-app-dev"   # AKS_NAME
+image_repository    = "gamezone"      # IMAGE_REPOSITORY
+app_namespace       = "gamezone"      # APP_NAMESPACE
+github_owner        = "<org>"         # OWNER_GITHUB (GitHub variable names cannot start with GITHUB_)
+app_repo_name       = "<app-repo>"    # APP_REPO_NAME
+
+# Optional (defaults shown)
+app_environment_name = "dev" # app repo environment that receives the variables
+# app_federated_subject = "repo:<org>/<app-repo>:environment:dev" # default when unset
+
+# github_token: secret TF_VAR_GITHUB_TOKEN -> TF_VAR_github_token. Never put it in a file.

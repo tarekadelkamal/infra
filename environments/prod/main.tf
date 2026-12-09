@@ -21,26 +21,10 @@ module "network" {
   vnet_name           = var.vnet_name
   address_space       = var.vnet_address_space
   nsg_name            = var.nsg_name
-  allowed_ssh_cidr    = var.allowed_ssh_cidr # null = no SSH rule (no VM any more)
   subnets             = var.subnets
   tags                = var.tags
 }
 
-# #############################
-# # [DISABLED - not needed for the AKS + Argo CD deployment] Storage Account
-# #############################
-# module "storage" {
-#   source = "../../modules/storage"
-#
-#   resource_group_name      = data.azurerm_resource_group.this.name
-#   location                 = var.location
-#   storage_account_name     = var.storage_account_name
-#   account_tier             = var.storage_account_tier
-#   account_replication_type = var.storage_account_replication_type
-#   container_name           = var.storage_container_name
-#   tags                     = var.tags
-# }
-#
 #############################
 # Azure Container Registry (ACR)
 #############################
@@ -55,26 +39,6 @@ module "acr" {
   tags                = var.tags
 }
 
-# #############################
-# # [DISABLED - not needed for the AKS + Argo CD deployment] Virtual Machine
-# #############################
-# module "virtual_machine" {
-#   source = "../../modules/virtual-machine"
-#
-#   vm_name              = var.vm_name
-#   resource_group_name  = data.azurerm_resource_group.this.name
-#   location             = var.location
-#   subnet_id            = module.network.subnet_ids["vm"]
-#   vm_size              = var.vm_size
-#   enable_public_ip     = var.vm_enable_public_ip
-#   admin_username       = var.vm_admin_username
-#   admin_password       = var.vm_admin_password
-#   admin_ssh_public_key = var.vm_admin_ssh_public_key
-#   os_disk_type         = var.vm_os_disk_type
-#   os_disk_size_gb      = var.vm_os_disk_size_gb
-#   tags                 = var.tags
-# }
-#
 #############################
 # AKS Cluster
 #############################
@@ -123,35 +87,11 @@ resource "azurerm_role_assignment" "aks_acr_pull" {
 }
 
 #############################
-# Bootstrap layer outputs (CI/CD identities)
-# Reads bootstrap/ state to find this environment's app identity.
-#############################
-data "terraform_remote_state" "bootstrap" {
-  count   = var.bootstrap_state != null ? 1 : 0
-  backend = "azurerm"
-
-  config = merge(var.bootstrap_state, { use_azuread_auth = true })
-}
-
-locals {
-  bootstrap_app_principal_id = try(
-    data.terraform_remote_state.bootstrap[0].outputs.app_identities[var.environment].principal_id,
-    null
-  )
-
-  # app identity from bootstrap + any extra principals from tfvars
-  acr_push_principal_ids = distinct(compact(concat(
-    var.acr_push_principal_ids,
-    [local.bootstrap_app_principal_id]
-  )))
-}
-
-#############################
-# ACR push access for the app's CI pipeline (OIDC)
-# Lets the app repo's GitHub Actions workflow `docker push` to the registry.
+# Extra AcrPush principals (optional, acr_push_principal_ids).
+# The app repo's own push access is app_publisher_acr_push below.
 #############################
 resource "azurerm_role_assignment" "acr_push" {
-  for_each = toset(local.acr_push_principal_ids)
+  for_each = toset(var.acr_push_principal_ids)
 
   scope                = module.acr.acr_id
   role_definition_name = "AcrPush"
@@ -208,7 +148,7 @@ locals {
 }
 
 resource "azuread_application" "app_publisher" {
-  display_name     = "github-app-publisher"
+  display_name     = var.app_publisher_name
   sign_in_audience = "AzureADMyOrg" # single tenant
   owners           = [data.azuread_client_config.current.object_id]
 }

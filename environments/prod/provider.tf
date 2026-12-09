@@ -25,13 +25,14 @@ terraform {
 }
 
 # Authentication:
-#   - locally : Azure CLI (az login)
+#   - locally : Azure CLI (az login) + export ARM_SUBSCRIPTION_ID
 #   - in CI   : GitHub OIDC. The workflow sets ARM_USE_OIDC=true, ARM_CLIENT_ID,
 #               ARM_TENANT_ID and ARM_SUBSCRIPTION_ID (no secrets stored).
+# The subscription always comes from ARM_SUBSCRIPTION_ID (required by azurerm),
+# so nothing in this repo is tied to one subscription.
 provider "azurerm" {
   features {}
-  use_oidc        = true
-  subscription_id = var.subscription_id
+  use_oidc = true
 
   # Providers are registered manually; the pipeline identity has no
   # subscription-scope rights to register them.

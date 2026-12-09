@@ -42,20 +42,35 @@ output "pipeline_role_assignments" {
   }
 }
 
+output "dev_resource_group_id" {
+  description = "ID of the dev resource group (read by environments/dev)."
+  value       = azurerm_resource_group.dev.id
+}
+
+output "dev_pipeline_role_assignments" {
+  description = "Roles held by the dev pipeline identity."
+  value = {
+    principal   = local.dev_pipeline_principal_object_id
+    contributor = azurerm_role_assignment.dev_pipeline_rg_contributor.scope
+    rbac_admin  = azurerm_role_assignment.dev_pipeline_rg_rbac_admin.scope
+    state_blob  = azurerm_role_assignment.tfstate_container_data_contributor[local.dev_pipeline_principal_object_id].scope
+  }
+}
+
 output "state_container_data_contributors" {
   description = "Object IDs granted Storage Blob Data Contributor on the state container only."
   value       = [for ra in azurerm_role_assignment.tfstate_container_data_contributor : ra.principal_id]
 }
 
 output "backend_config_reference" {
-  description = "Reference block to copy into bootstrap/ and environment backend.tf files"
+  description = "Reference block to copy into environment backend.tf files"
   value       = <<EOT
 terraform {
   backend "azurerm" {
     resource_group_name  = "${azurerm_resource_group.tfstate.name}"
     storage_account_name = "${azurerm_storage_account.tfstate.name}"
     container_name       = "${azurerm_storage_container.tfstate.name}"
-    key                  = "infra/terraform.tfstate" # prod; dev/stg/bootstrap: terraform.<layer>.tfstate
+    key                  = "infra/terraform.tfstate" # prod; dev: infra/terraform.dev.tfstate
     use_oidc             = true
     use_azuread_auth     = true
   }

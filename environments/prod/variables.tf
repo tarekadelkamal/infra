@@ -1,26 +1,9 @@
-variable "environment" {
-  type        = string
-  description = "Environment name (dev, stg, prod). Used to look up this environment's identities in the bootstrap state."
-}
-
-variable "subscription_id" {
-  type        = string
-  description = "Azure Subscription ID"
-  default     = "bab79429-6d4a-482f-9cb9-e76d165fd4ae"
-}
-
-variable "tenant_id" {
-  type        = string
-  description = "Azure AD Tenant ID (optional, leave null when using Azure CLI auth)"
-  default     = null
-}
-
 #############################
 # Resource Group
 #############################
 variable "resource_group_name" {
   type        = string
-  description = "Existing resource group (created manually; read, not managed). GitHub variable RESOURCE_GROUP_NAME."
+  description = "Existing resource group (created by global/; read, not managed). GitHub variable RESOURCE_GROUP_NAME."
 }
 
 variable "location" {
@@ -56,38 +39,6 @@ variable "nsg_name" {
   default     = "nsg-default"
 }
 
-variable "allowed_ssh_cidr" {
-  type        = string
-  description = "Allowed CIDR for SSH access. Null = no SSH rule (SSH was only needed for the disabled VM)."
-  default     = null
-}
-
-# #############################
-# [DISABLED - not needed for AKS + Argo CD] Storage Account
-# #############################
-# variable "storage_account_name" {
-#   type        = string
-#   description = "Globally unique name of the storage account (3-24 alphanumeric lowercase)"
-# }
-#
-# variable "storage_account_tier" {
-#   type        = string
-#   description = "Storage account tier"
-#   default     = "Standard"
-# }
-#
-# variable "storage_account_replication_type" {
-#   type        = string
-#   description = "Storage replication strategy (LRS, GRS, ZRS)"
-#   default     = "LRS"
-# }
-#
-# variable "storage_container_name" {
-#   type        = string
-#   description = "Storage container name"
-#   default     = null
-# }
-
 #############################
 # Azure Container Registry (ACR)
 #############################
@@ -107,57 +58,6 @@ variable "acr_admin_enabled" {
   description = "Enable admin user on ACR"
   default     = false
 }
-
-# #############################
-# [DISABLED - not needed for AKS + Argo CD] Virtual Machine
-# #############################
-# variable "vm_name" {
-#   type        = string
-#   description = "Name of the Linux VM"
-# }
-#
-# variable "vm_size" {
-#   type        = string
-#   description = "VM size/SKU"
-#   default     = "Standard_B2s"
-# }
-#
-# variable "vm_enable_public_ip" {
-#   type        = bool
-#   description = "Whether to assign a public IP to the VM"
-#   default     = false
-# }
-#
-# variable "vm_admin_username" {
-#   type        = string
-#   description = "Admin username for the VM"
-#   default     = "azureuser"
-# }
-#
-# variable "vm_admin_password" {
-#   type        = string
-#   description = "Admin password for the VM (used if SSH key not set)"
-#   default     = "P@ssw0rd1234!"
-#   sensitive   = true
-# }
-#
-# variable "vm_admin_ssh_public_key" {
-#   type        = string
-#   description = "SSH public key for the VM"
-#   default     = null
-# }
-#
-# variable "vm_os_disk_type" {
-#   type        = string
-#   description = "OS disk storage type"
-#   default     = "Standard_LRS"
-# }
-#
-# variable "vm_os_disk_size_gb" {
-#   type        = number
-#   description = "OS disk size in GB"
-#   default     = 30
-# }
 
 #############################
 # AKS Variables
@@ -244,12 +144,6 @@ variable "aks_log_analytics_workspace_id" {
   default     = null
 }
 
-variable "aks_admin_group_object_ids" {
-  type        = list(string)
-  description = "AAD group object IDs granted admin access to AKS"
-  default     = []
-}
-
 #############################
 # Tags
 #############################
@@ -260,29 +154,23 @@ variable "tags" {
 }
 
 #############################
-# Bootstrap layer (CI/CD identities)
+# Extra ACR push access
 #############################
-variable "bootstrap_state" {
-  type = object({
-    resource_group_name  = string
-    storage_account_name = string
-    container_name       = string
-    key                  = string
-  })
-  description = "Where the bootstrap/ state lives. Its app identity for this environment gets AcrPush. Null = do not read it."
-  default     = null
-}
-
 variable "acr_push_principal_ids" {
   type        = list(string)
-  description = "Extra object IDs granted AcrPush on the ACR (the bootstrap app identity is added automatically)."
+  description = "Extra object IDs granted AcrPush on the ACR (the app publisher identity gets it separately)."
   default     = []
 }
 
 #############################
 # App repo: publisher identity + GitHub environment variables
-# Values come from the infra repo's `production` environment as TF_VAR_<name>.
+# Values come from the infra repo's GitHub environment (production / dev) as TF_VAR_<name>.
 #############################
+variable "app_publisher_name" {
+  type        = string
+  description = "Display name of the Entra app the app repo logs in as (set in terraform.tfvars, one per environment)."
+}
+
 variable "image_repository" {
   type        = string
   description = "Image repository inside the ACR the app pushes to (e.g. gamezone). GitHub variable IMAGE_REPOSITORY."

@@ -32,12 +32,6 @@ variable "nsg_name" {
   default     = "nsg-default"
 }
 
-variable "allowed_ssh_cidr" {
-  description = "CIDR allowed to SSH (e.g. admin IP/32). Null (default) = no SSH rule is created."
-  type        = string
-  default     = null
-}
-
 variable "allow_http" {
   description = "Create an inbound Allow-HTTP (80) rule, needed to reach the app through the AKS load balancer."
   type        = bool

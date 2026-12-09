@@ -1,6 +1,4 @@
-environment     = "prod"
-subscription_id = "bab79429-6d4a-482f-9cb9-e76d165fd4ae"
-
+# Subscription: ARM_SUBSCRIPTION_ID (GitHub variable in CI, exported locally).
 # resource_group_name, location, acr_name, aks_name, image_repository,
 # app_namespace, github_owner, app_repo_name, github_token come from the
 # GitHub `production` environment as TF_VAR_<name> (see terraform.tfvars.example).
@@ -10,41 +8,16 @@ subscription_id = "bab79429-6d4a-482f-9cb9-e76d165fd4ae"
 vnet_name          = "vnet-app-prod"
 vnet_address_space = ["10.30.0.0/16"]
 nsg_name           = "nsg-app-prod"
-# allowed_ssh_cidr = "10.0.0.0/8" # [DISABLED] SSH was only for the VM
 
 subnets = {
-  # [DISABLED] vm / app subnets are not used by the AKS + Argo CD deployment
-  # vm = {
-  #   address_prefix = "10.30.1.0/24"
-  # }
-  # app = {
-  #   address_prefix = "10.30.2.0/24"
-  # }
   aks = {
     address_prefix = "10.30.3.0/24"
   }
 }
 
-# [DISABLED - not needed for AKS + Argo CD]
-# Storage Account
-# storage_account_name             = "stappprodtf2026"
-# storage_account_tier             = "Standard"
-# storage_account_replication_type = "GRS"
-# storage_container_name           = "prod-data"
-
 # Azure Container Registry (acr_name: TF_VAR_acr_name)
 acr_sku           = "Basic" # smallest tier (10 GB); Standard/Premium only add storage and throughput
 acr_admin_enabled = false   # OIDC/AcrPull are used; no shared admin credential needed
-
-# [DISABLED - not needed for AKS + Argo CD]
-# Virtual Machine
-# vm_name             = "vm-app-prod"
-# vm_size             = "Standard_D4as_v4"
-# vm_enable_public_ip = false
-# vm_admin_username   = "azureuser"
-# vm_admin_password   = "ProdP@ssw0rd2026!Secure"
-# vm_os_disk_type     = "Premium_LRS"
-# vm_os_disk_size_gb  = 64
 
 # AKS Cluster (aks_name: TF_VAR_aks_name)
 aks_dns_prefix         = "aks-app-prod"
@@ -61,16 +34,10 @@ aks_user_vm_size          = "Standard_D2als_v6"
 aks_service_cidr          = "10.250.0.0/16"
 aks_dns_service_ip        = "10.250.0.10"
 
-# [DISABLED] Bootstrap layer app identity. AcrPush now goes to github-app-publisher
-# (main.tf), and the production pipeline identity cannot read this state account.
-# bootstrap_state = {
-#   resource_group_name  = "tfstate-rg"
-#   storage_account_name = "tfstatedj0qlo"
-#   container_name       = "tfstate"
-#   key                  = "terraform.bootstrap.tfstate"
-# }
+# App publisher: Entra app the app repo's `production` environment logs in as (gets AcrPush)
+app_publisher_name = "github-app-publisher"
 
-# Extra principals that need AcrPush (optional)
+# Extra principals that need AcrPush (optional; the app publisher gets it in main.tf)
 acr_push_principal_ids = []
 
 # Argo CD

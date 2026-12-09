@@ -62,22 +62,6 @@ resource "azurerm_network_security_rule" "allow_http" {
   network_security_group_name = azurerm_network_security_group.this.name
 }
 
-# SSH is only needed for the (now disabled) VM. Created only when a CIDR is given.
-resource "azurerm_network_security_rule" "allow_ssh" {
-  count                       = var.allowed_ssh_cidr != null ? 1 : 0
-  name                        = "Allow-SSH"
-  priority                    = 110
-  direction                   = "Inbound"
-  access                      = "Allow"
-  protocol                    = "Tcp"
-  source_port_range           = "*"
-  destination_port_range      = "22"
-  source_address_prefix       = var.allowed_ssh_cidr
-  destination_address_prefix  = "*"
-  resource_group_name         = var.resource_group_name
-  network_security_group_name = azurerm_network_security_group.this.name
-}
-
 #############################
 # Associate NSG to Subnets
 #############################
