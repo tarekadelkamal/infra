@@ -4,10 +4,14 @@ variable "resource_group_name" {
   default     = "tfstate-rg"
 }
 
-variable "location" {
-  description = "Azure region where the Terraform state resources are created."
+variable "infra_repo" {
+  description = "This infra repo as <owner>/<repo>. The resource group names and regions are read from its `production` and `dev` GitHub environments (RESOURCE_GROUP_NAME, LOCATION)."
   type        = string
-  default     = "East US"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.infra_repo))
+    error_message = "infra_repo must look like <owner>/<repo>, e.g. my-org/infra."
+  }
 }
 
 variable "storage_account_name" {
@@ -61,17 +65,7 @@ variable "pipeline_principal_object_id" {
   }
 }
 
-variable "production_resource_group_name" {
-  description = "Production resource group. Must equal RESOURCE_GROUP_NAME in the infra repo's production environment."
-  type        = string
-}
-
-variable "production_location" {
-  description = "Region of the production resource group."
-  type        = string
-  default     = "East US"
-}
-
+# Name and region: RESOURCE_GROUP_NAME / LOCATION of the infra repo's `production` environment
 variable "production_tags" {
   description = "Tags for the production resource group."
   type        = map(string)
@@ -84,17 +78,13 @@ variable "production_tags" {
 #############################
 # Dev prerequisites (same shape as production)
 #############################
-variable "dev_resource_group_name" {
-  description = "Dev resource group. Must equal RESOURCE_GROUP_NAME in the infra repo's dev environment."
-  type        = string
+variable "enable_dev" {
+  description = "Also prepare dev: read the `dev` GitHub environment and create its resource group and pipeline roles. False = production only. Once dev exists, turning this off makes the plan fail (prevent_destroy) instead of deleting the group."
+  type        = bool
+  default     = false
 }
 
-variable "dev_location" {
-  description = "Region of the dev resource group."
-  type        = string
-  default     = "East US"
-}
-
+# Name and region: RESOURCE_GROUP_NAME / LOCATION of the infra repo's `dev` environment
 variable "dev_tags" {
   description = "Tags for the dev resource group."
   type        = map(string)

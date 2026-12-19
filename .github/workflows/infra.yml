@@ -1,6 +1,13 @@
 # Production infrastructure (environments/prod): ACR, AKS, Argo CD,
 # app publisher identity and the app repo's environment variables.
 #
+# Two jobs, in order:
+#   remote-state -> checks the global/ layer (read-only): fmt and validate its
+#                   code, then confirms the remote state container and the
+#                   production resource group exist and this identity can use them.
+#                   global/ itself is still applied once by a human (see README).
+#   terraform    -> runs only if remote-state passed:
+#
 #   push to main (paths below) -> fmt, init, validate, plan
 #   workflow_dispatch          -> same, plus apply when input `apply` is true (main only)
 #     destroy                  -> the plan becomes a destroy plan (dry run on its own)
@@ -24,6 +31,7 @@ on:
     paths:
       - "environments/prod/**"
       - "modules/**"
+      - "global/**"
       - ".github/workflows/infra.yml"
   workflow_dispatch:
     inputs:
@@ -50,8 +58,83 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Read-only check of global/ (state storage, resource groups, pipeline roles).
+  # It never plans or applies global/: that layer keeps its state on the machine
+  # of the person who applies it, and this identity is not allowed to create
+  # what it manages (resource groups, role assignments).
+  remote-state:
+    name: Remote state (global)
+    runs-on: ubuntu-latest
+    environment: production # same OIDC subject and variables as the terraform job
+    defaults:
+      run:
+        shell: bash # -eo pipefail: a failed command inside a pipe fails the step
+        working-directory: global
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+      RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.0"
+          terraform_wrapper: false
+
+      - name: Terraform fmt
+        run: terraform fmt -check -recursive .
+
+      # -backend=false: install providers only; never read or write any state
+      - name: Terraform init
+        run: terraform init -backend=false
+
+      - name: Terraform validate
+        run: terraform validate
+
+      # Azure CLI login with the same GitHub OIDC identity: no secret, no extra action
+      - name: Azure login
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r .value)
+          echo "::add-mask::$token"
+          az login --service-principal --username "$ARM_CLIENT_ID" --tenant "$ARM_TENANT_ID" \
+            --federated-token "$token" --allow-no-subscriptions --output none
+
+      # Checks what the terraform job needs from global/. The storage account and
+      # container come from environments/prod/backend.tf, the file terraform init uses.
+      - name: Check remote state and resource group
+        working-directory: environments/prod
+        run: |
+          account=$(sed -nE 's/^\s*storage_account_name\s*=\s*"([^"]+)".*/\1/p' backend.tf)
+          container=$(sed -nE 's/^\s*container_name\s*=\s*"([^"]+)".*/\1/p' backend.tf)
+          if [ -z "$account" ] || [ -z "$container" ]; then
+            echo "::error::Could not read storage_account_name / container_name from environments/prod/backend.tf."
+            exit 1
+          fi
+
+          # Proves the account and container exist and this identity can read blobs
+          if ! az storage blob list --auth-mode login --account-name "$account" \
+              --container-name "$container" --num-results 1 --output none; then
+            echo "::error::Remote state '$account/$container' is missing, or this identity has no Storage Blob Data Contributor on it. Apply global/ first (README, Step 1)."
+            exit 1
+          fi
+
+          if ! az group show --name "$RESOURCE_GROUP_NAME" --subscription "$ARM_SUBSCRIPTION_ID" --output none; then
+            echo "::error::Resource group '$RESOURCE_GROUP_NAME' is missing, or this identity has no role on it. Apply global/ first (README, Step 1)."
+            exit 1
+          fi
+
+          echo "Remote state '$account/$container' and resource group '$RESOURCE_GROUP_NAME' are ready."
+
   terraform:
     name: Terraform (production)
+    needs: remote-state # runs only after the remote state check passed
     runs-on: ubuntu-latest
     environment: production
     defaults:

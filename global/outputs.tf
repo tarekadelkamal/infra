@@ -43,18 +43,18 @@ output "pipeline_role_assignments" {
 }
 
 output "dev_resource_group_id" {
-  description = "ID of the dev resource group (read by environments/dev)."
-  value       = azurerm_resource_group.dev.id
+  description = "ID of the dev resource group (read by environments/dev). Null when enable_dev = false."
+  value       = one(azurerm_resource_group.dev[*].id)
 }
 
 output "dev_pipeline_role_assignments" {
-  description = "Roles held by the dev pipeline identity."
-  value = {
+  description = "Roles held by the dev pipeline identity. Null when enable_dev = false."
+  value = var.enable_dev ? {
     principal   = local.dev_pipeline_principal_object_id
-    contributor = azurerm_role_assignment.dev_pipeline_rg_contributor.scope
-    rbac_admin  = azurerm_role_assignment.dev_pipeline_rg_rbac_admin.scope
-    state_blob  = azurerm_role_assignment.tfstate_container_data_contributor[local.dev_pipeline_principal_object_id].scope
-  }
+    contributor = one(azurerm_role_assignment.dev_pipeline_rg_contributor[*].scope)
+    rbac_admin  = one(azurerm_role_assignment.dev_pipeline_rg_rbac_admin[*].scope)
+    state_blob  = try(azurerm_role_assignment.tfstate_container_data_contributor[local.dev_pipeline_principal_object_id].scope, null)
+  } : null
 }
 
 output "state_container_data_contributors" {

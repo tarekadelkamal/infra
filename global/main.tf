@@ -2,7 +2,9 @@
 # GLOBAL: one-time prerequisites, applied locally by a subscription Owner
 #   1. Remote state storage (account + container) for every layer
 #   2. Production and dev resource groups (read by environments/prod and
-#      environments/dev, never managed there)
+#      environments/dev, never managed there). Their names and region come
+#      from the infra repo's GitHub environments: RESOURCE_GROUP_NAME and
+#      LOCATION of `production` and `dev`, the same values the workflows use.
 #   3. Roles for the pipeline identities (production: github-terraform-infra;
 #      dev: the same one unless dev_pipeline_principal_object_id is set):
 #        - Storage Blob Data Contributor on the state container
@@ -25,11 +27,48 @@ locals {
 
   # Dev pipeline identity: its own principal if given, otherwise the production one
   dev_pipeline_principal_object_id = coalesce(var.dev_pipeline_principal_object_id, var.pipeline_principal_object_id)
+
+  # Environments this layer prepares: production always, dev only with enable_dev
+  environments = concat(["production"], var.enable_dev ? ["dev"] : [])
+
+  # Pipeline identities that need the state container
+  pipeline_principal_object_ids = concat(
+    [var.pipeline_principal_object_id],
+    var.enable_dev ? [local.dev_pipeline_principal_object_id] : []
+  )
+
+  # GitHub environment variables by environment, e.g. local.github_env.production.LOCATION
+  github_env = {
+    for env, d in data.github_actions_environment_variables.this :
+    env => { for v in d.variables : upper(v.name) => v.value }
+  }
 }
 
+# ------------------------------------------------------------------------------
+# Settings from the infra repo's GitHub environments (one place to change them).
+# Read-only: needs GITHUB_TOKEN, see provider.tf.
+# ------------------------------------------------------------------------------
+data "github_actions_environment_variables" "this" {
+  for_each = toset(local.environments)
+
+  full_name   = var.infra_repo
+  environment = each.key
+
+  lifecycle {
+    postcondition {
+      condition = alltrue([
+        for name in ["LOCATION", "RESOURCE_GROUP_NAME"] :
+        contains([for v in self.variables : upper(v.name)], name)
+      ])
+      error_message = "The '${each.key}' environment of ${var.infra_repo} needs the variables LOCATION and RESOURCE_GROUP_NAME (Settings > Environments > ${each.key})."
+    }
+  }
+}
+
+# The state storage lives in the production region
 resource "azurerm_resource_group" "tfstate" {
   name     = var.resource_group_name
-  location = var.location
+  location = local.github_env.production.LOCATION
   tags     = var.tags
 }
 
@@ -80,7 +119,7 @@ resource "azurerm_role_assignment" "tfstate_data_contributor" {
 resource "azurerm_role_assignment" "tfstate_container_data_contributor" {
   for_each = toset(concat(
     var.state_container_data_contributor_object_ids,
-    [var.pipeline_principal_object_id, local.dev_pipeline_principal_object_id]
+    local.pipeline_principal_object_ids
   ))
 
   scope                = azurerm_storage_container.tfstate.resource_manager_id
@@ -93,8 +132,8 @@ resource "azurerm_role_assignment" "tfstate_container_data_contributor" {
 # no subscription-scope Contributor, Owner or User Access Administrator)
 # ------------------------------------------------------------------------------
 resource "azurerm_resource_group" "production" {
-  name     = var.production_resource_group_name
-  location = var.production_location
+  name     = local.github_env.production.RESOURCE_GROUP_NAME
+  location = local.github_env.production.LOCATION
   tags     = var.production_tags
 
   # Contains all production resources: `terraform destroy` here must not remove it.
@@ -121,11 +160,14 @@ resource "azurerm_role_assignment" "pipeline_rg_rbac_admin" {
 }
 
 # ------------------------------------------------------------------------------
-# Dev resource group + pipeline roles (same as production, resource group scope only)
+# Dev resource group + pipeline roles (same as production, resource group scope only).
+# Only with enable_dev = true.
 # ------------------------------------------------------------------------------
 resource "azurerm_resource_group" "dev" {
-  name     = var.dev_resource_group_name
-  location = var.dev_location
+  count = var.enable_dev ? 1 : 0
+
+  name     = local.github_env.dev.RESOURCE_GROUP_NAME
+  location = local.github_env.dev.LOCATION
   tags     = var.dev_tags
 
   # Contains all dev resources: tear down what is inside with a Terraform
@@ -136,14 +178,18 @@ resource "azurerm_resource_group" "dev" {
 }
 
 resource "azurerm_role_assignment" "dev_pipeline_rg_contributor" {
-  scope                = azurerm_resource_group.dev.id
+  count = var.enable_dev ? 1 : 0
+
+  scope                = azurerm_resource_group.dev[0].id
   role_definition_name = "Contributor"
   principal_id         = local.dev_pipeline_principal_object_id
   principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "dev_pipeline_rg_rbac_admin" {
-  scope                = azurerm_resource_group.dev.id
+  count = var.enable_dev ? 1 : 0
+
+  scope                = azurerm_resource_group.dev[0].id
   role_definition_name = "Role Based Access Control Administrator"
   principal_id         = local.dev_pipeline_principal_object_id
   principal_type       = "ServicePrincipal"

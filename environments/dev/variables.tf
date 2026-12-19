@@ -8,8 +8,13 @@ variable "resource_group_name" {
 
 variable "location" {
   type        = string
-  description = "Azure region. GitHub variable LOCATION."
-  default     = "East US"
+  description = "Azure region. GitHub variable LOCATION (also read by global/ for the resource group's region). No default: the GitHub environment is the only source."
+
+  # In CI an unset GitHub variable arrives as an empty string, not as a missing value
+  validation {
+    condition     = trimspace(var.location) != ""
+    error_message = "location is empty: set the LOCATION variable in the infra repo's GitHub environment (locally: export TF_VAR_location)."
+  }
 }
 
 #############################
