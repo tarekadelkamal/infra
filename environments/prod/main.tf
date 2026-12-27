@@ -195,17 +195,29 @@ resource "azurerm_role_assignment" "app_publisher_acr_push" {
 # The repo and the environment already exist; Terraform only manages these variables.
 #############################
 locals {
-  app_repo_variables = {
-    AZURE_CLIENT_ID       = azuread_application.app_publisher.client_id
-    AZURE_TENANT_ID       = data.azuread_client_config.current.tenant_id
-    AZURE_SUBSCRIPTION_ID = data.azurerm_client_config.current.subscription_id
-    ACR_LOGIN_SERVER      = module.acr.login_server
-    ACR_NAME              = module.acr.acr_name
-    IMAGE_REPOSITORY      = var.image_repository
-    AKS_CLUSTER_NAME      = module.aks.cluster_name
-    AKS_RESOURCE_GROUP    = data.azurerm_resource_group.this.name
-    AKS_NAMESPACE         = var.app_namespace
-  }
+  gitops_enabled = var.enable_argocd && var.argocd_app_repo_url != ""
+
+  app_repo_variables = merge(
+    {
+      AZURE_CLIENT_ID       = azuread_application.app_publisher.client_id
+      AZURE_TENANT_ID       = data.azuread_client_config.current.tenant_id
+      AZURE_SUBSCRIPTION_ID = data.azurerm_client_config.current.subscription_id
+      ACR_LOGIN_SERVER      = module.acr.login_server
+      ACR_NAME              = module.acr.acr_name
+      IMAGE_REPOSITORY      = var.image_repository
+      AKS_CLUSTER_NAME      = module.aks.cluster_name
+      AKS_RESOURCE_GROUP    = data.azurerm_resource_group.this.name
+      AKS_NAMESPACE         = var.app_namespace
+    },
+    # Where the app workflow commits each new image: the same repo, folder,
+    # values file and branch Argo CD deploys from. Only when Argo CD has an Application.
+    { for name, value in {
+      GITOPS_REPO_URL        = var.argocd_app_repo_url
+      GITOPS_REPO_PATH       = var.argocd_app_repo_path
+      GITOPS_VALUES_FILE     = coalesce(var.argocd_app_values_file, "values.yaml")
+      GITOPS_TARGET_REVISION = var.argocd_app_target_revision
+    } : name => value if local.gitops_enabled }
+  )
 }
 
 resource "github_actions_environment_variable" "app" {
@@ -243,6 +255,7 @@ module "argocd" {
   app_name            = var.argocd_app_name
   app_repo_url        = var.argocd_app_repo_url
   app_repo_path       = var.argocd_app_repo_path
+  app_values_file     = var.argocd_app_values_file
   app_target_revision = var.argocd_app_target_revision
   app_namespace       = var.argocd_app_namespace
   app_repo_username   = var.argocd_app_repo_username

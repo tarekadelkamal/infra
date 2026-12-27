@@ -162,6 +162,9 @@ jobs:
       TF_VAR_app_repo_name: ${{ vars.APP_REPO_NAME }}
       TF_VAR_app_environment_name: ${{ vars.APP_ENVIRONMENT_NAME || 'production' }}
       TF_VAR_app_federated_subject: ${{ vars.APP_FEDERATED_SUBJECT }} # empty = computed default
+      TF_VAR_argocd_app_repo_url: ${{ vars.GITOPS_REPO_URL }} # empty = install Argo CD only
+      TF_VAR_argocd_app_repo_path: ${{ vars.GITOPS_REPO_PATH || '.' }} # unset = repo root
+      TF_VAR_argocd_app_values_file: ${{ vars.GITOPS_VALUES_FILE }} # empty = the chart's values.yaml only
       TF_VAR_github_token: ${{ secrets.TF_VAR_GITHUB_TOKEN }}
     steps:
       # Fail before touching anything if a destroy would run without confirmation.

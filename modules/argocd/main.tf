@@ -62,11 +62,16 @@ resource "helm_release" "app" {
         (var.app_name) = {
           namespace = var.namespace
           project   = "default"
-          source = {
-            repoURL        = var.app_repo_url
-            targetRevision = var.app_target_revision
-            path           = var.app_repo_path
-          }
+          source = merge(
+            {
+              repoURL        = var.app_repo_url
+              targetRevision = var.app_target_revision
+              path           = var.app_repo_path
+            },
+            # Values file on top of the chart's values.yaml, only when set:
+            # any `helm` block makes Argo CD treat the folder as a Helm chart.
+            { for k, v in { helm = { valueFiles = [var.app_values_file] } } : k => v if var.app_values_file != "" }
+          )
           destination = {
             server    = "https://kubernetes.default.svc"
             namespace = var.app_namespace

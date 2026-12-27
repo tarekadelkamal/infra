@@ -244,14 +244,43 @@ variable "argocd_app_name" {
 
 variable "argocd_app_repo_url" {
   type        = string
-  description = "Git repo with the app's Kubernetes manifests / Helm chart. Empty = install Argo CD only, no Application."
+  description = "GitOps repo Argo CD deploys from (Kubernetes manifests / Helm chart). GitHub variable GITOPS_REPO_URL. Empty = install Argo CD only, no Application."
   default     = ""
+
+  validation {
+    condition     = var.argocd_app_repo_url == "" || can(regex("^(https://|ssh://|git@)\\S+$", var.argocd_app_repo_url))
+    error_message = "argocd_app_repo_url (GitHub variable GITOPS_REPO_URL) must be a Git URL without spaces, such as https://github.com/<owner>/<gitops-repo>.git, or empty to install Argo CD only."
+  }
 }
 
 variable "argocd_app_repo_path" {
   type        = string
-  description = "Path inside the repo that Argo CD syncs."
+  description = "Folder inside the GitOps repo that Argo CD syncs (manifests or Helm chart). GitHub variable GITOPS_REPO_PATH. \".\" = repo root."
   default     = "."
+
+  validation {
+    condition = (
+      var.argocd_app_repo_path != "" &&
+      trimspace(var.argocd_app_repo_path) == var.argocd_app_repo_path &&
+      !startswith(var.argocd_app_repo_path, "/") &&
+      !strcontains(var.argocd_app_repo_path, "..")
+    )
+    error_message = "argocd_app_repo_path (GitHub variable GITOPS_REPO_PATH) must be a folder relative to the GitOps repo root, such as k8s/prod, or \".\" for the root: no leading /, no .., no surrounding spaces."
+  }
+}
+
+variable "argocd_app_values_file" {
+  type        = string
+  description = "Helm values file in argocd_app_repo_path that Argo CD applies and the app workflow writes each new image into (e.g. values-production.yaml). GitHub variable GITOPS_VALUES_FILE. Empty = the chart's values.yaml only."
+  default     = ""
+
+  validation {
+    condition = var.argocd_app_values_file == "" || (
+      can(regex("^[^/\\s]\\S*\\.ya?ml$", var.argocd_app_values_file)) &&
+      !strcontains(var.argocd_app_values_file, "..")
+    )
+    error_message = "argocd_app_values_file (GitHub variable GITOPS_VALUES_FILE) must be a .yaml or .yml file relative to GITOPS_REPO_PATH, such as values-production.yaml (no leading /, no .., no spaces), or empty."
+  }
 }
 
 variable "argocd_app_target_revision" {

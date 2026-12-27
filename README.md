@@ -91,15 +91,13 @@ infra/
 
 ## Argo CD Configuration
 
-Set these in each environment's `terraform.tfvars`:
+The GitOps repo URL, folder and Helm values file are the GitHub variables `GITOPS_REPO_URL`, `GITOPS_REPO_PATH` and `GITOPS_VALUES_FILE` in the infra repo's environment (see [Inputs](#inputs)). An unset URL installs Argo CD only, an unset path means the repo root, and an unset values file means the chart's `values.yaml` only. The rest is set in each environment's `terraform.tfvars`:
 
 ```hcl
 enable_argocd              = true
 argocd_server_service_type = "ClusterIP"   # or "LoadBalancer" for a public UI
 
 argocd_app_name            = "gamezone"
-argocd_app_repo_url        = "https://github.com/<org>/<manifests-repo>.git"   # empty = Argo CD only
-argocd_app_repo_path       = "k8s/dev"       # folder with manifests / Helm chart
 argocd_app_target_revision = "main"
 argocd_app_namespace       = "gamezone"
 ```
@@ -201,6 +199,9 @@ Set these in the **infra repo → Settings → Environments → `production`**. 
 | `app_repo_name` | variable `APP_REPO_NAME` | `<app-repo>` |
 | `app_environment_name` | variable `APP_ENVIRONMENT_NAME` (optional) | `production` (default) |
 | `app_federated_subject` | variable `APP_FEDERATED_SUBJECT` (optional) | leave unset: both subject formats are registered automatically |
+| `argocd_app_repo_url` | variable `GITOPS_REPO_URL` (optional) | `https://github.com/<owner>/<gitops-repo>.git` (unset = Argo CD only, no Application) |
+| `argocd_app_repo_path` | variable `GITOPS_REPO_PATH` (optional) | `k8s/prod`: folder in the GitOps repo with the manifests or Helm chart (unset = repo root) |
+| `argocd_app_values_file` | variable `GITOPS_VALUES_FILE` (optional) | `values-production.yaml`: Helm values file in that folder that Argo CD applies and the app workflow updates (unset = the chart's `values.yaml` only) |
 | `github_token` | **secret** `TF_VAR_GITHUB_TOKEN` | fine-grained PAT |
 | *(Azure login)* | variables `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID` | client ID of `github-terraform-infra`, tenant ID, subscription ID |
 
@@ -209,7 +210,7 @@ Set these in the **infra repo → Settings → Environments → `production`**. 
 - Sizing (SKUs, node counts, CIDRs) stays in `terraform.tfvars`. The subscription comes only from `ARM_SUBSCRIPTION_ID`; no subscription ID is stored in the repo.
 - `github_token` is an ephemeral variable: it is never written to the plan file or state.
 
-Terraform writes these variables to the **app repo's `production` environment**: `AZURE_CLIENT_ID` (github-app-publisher), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACR_LOGIN_SERVER`, `ACR_NAME`, `IMAGE_REPOSITORY`, `AKS_CLUSTER_NAME`, `AKS_RESOURCE_GROUP`, `AKS_NAMESPACE`.
+Terraform writes these variables to the **app repo's `production` environment**: `AZURE_CLIENT_ID` (github-app-publisher), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACR_LOGIN_SERVER`, `ACR_NAME`, `IMAGE_REPOSITORY`, `AKS_CLUSTER_NAME`, `AKS_RESOURCE_GROUP`, `AKS_NAMESPACE`. When `GITOPS_REPO_URL` is set (and Argo CD is enabled), also `GITOPS_REPO_URL`, `GITOPS_REPO_PATH`, `GITOPS_VALUES_FILE` (default `values.yaml`) and `GITOPS_TARGET_REVISION` (`argocd_app_target_revision`): the app workflow commits each new image (`<ACR_LOGIN_SERVER>/<repository>` and the tag) to exactly the file and branch Argo CD deploys from.
 
 ### Setup order (one time, in this order)
 

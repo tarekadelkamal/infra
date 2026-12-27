@@ -58,6 +58,12 @@ variable "app_repo_path" {
   default     = "."
 }
 
+variable "app_values_file" {
+  type        = string
+  description = "Helm values file in app_repo_path, applied on top of the chart's values.yaml (e.g. values-production.yaml). Empty = values.yaml only, or plain manifests."
+  default     = ""
+}
+
 variable "app_target_revision" {
   type        = string
   description = "Git branch, tag or commit to track."

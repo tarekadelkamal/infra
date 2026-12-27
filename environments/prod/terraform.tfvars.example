@@ -18,7 +18,10 @@ app_namespace       = "gamezone"       # APP_NAMESPACE
 github_owner        = "<org>"          # OWNER_GITHUB (GitHub variable names cannot start with GITHUB_)
 app_repo_name       = "<app-repo>"     # APP_REPO_NAME
 
-# Optional (defaults shown)
+# Optional
+argocd_app_repo_url    = "https://github.com/<org>/<gitops-repo>.git" # GITOPS_REPO_URL (unset = Argo CD only, no Application)
+argocd_app_repo_path   = "k8s/prod"                                   # GITOPS_REPO_PATH (unset = repo root ".")
+argocd_app_values_file = "values-production.yaml" # GITOPS_VALUES_FILE (unset = the chart's values.yaml only)
 app_environment_name = "production" # app repo environment that receives the variables
 # app_federated_subject = "repo:<org>/<app-repo>:environment:production" # default when unset
 
